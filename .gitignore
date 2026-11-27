@@ -5,3 +5,4 @@ node_modules/
 plan.md
 frontend/references
 .claude
+backend/.env
