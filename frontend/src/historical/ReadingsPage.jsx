@@ -798,8 +798,6 @@ function Results({ result, trigger: stated, showPredictions, directory, onEdit }
   // The API reports each station's datum (MSL, else NAVD88); a location's top-level
   // datum is null only if its gauges don't share one.
   const unitsLabel = data.datum ? `ft above ${data.datum}` : 'ft above each gauge\'s datum';
-  // Line styles the chart will use, for the legend: dashed only appears when a gauge mixes both
-  const mixedQuality = ok.some((s) => s.readings.some((r) => r.q === 'p') && s.readings.some((r) => r.q !== 'p'));
 
   // "New York City" for a location (name from the directory), "The Battery" for a station
   const targetName = data.location
@@ -862,7 +860,7 @@ function Results({ result, trigger: stated, showPredictions, directory, onEdit }
         <>
           <SubLabel>Historical · {valueLabel.toLowerCase()}, {unitsLabel}</SubLabel>
           {/* Legend: gauge colors, then the line styles (the same for every gauge) */}
-          {(ok.length > 1 || predictions || mixedQuality || trigger !== null) && (
+          {(ok.length > 1 || predictions || trigger !== null) && (
             <ul className="hx-legend" aria-label="Legend">
               {ok.length > 1 &&
                 ok.map((s) => (
@@ -875,12 +873,6 @@ function Results({ result, trigger: stated, showPredictions, directory, onEdit }
                 <span className="hx-key-style" aria-hidden="true" />
                 {resolution === 'daily' ? 'Observed daily max' : 'Observed'}
               </li>
-              {mixedQuality && (
-                <li>
-                  <span className="hx-key-style is-prelim" aria-hidden="true" />
-                  Preliminary
-                </li>
-              )}
               {predictions && (
                 <li>
                   <span className="hx-key-style is-pred" aria-hidden="true" />
