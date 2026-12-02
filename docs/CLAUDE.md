@@ -212,6 +212,7 @@ test('returns readings', async () => {
   - `time.js` mirrors the backend's resolution limits so the form can explain them before a request. The API's 400 messages are still shown as-is.
   - `ReadingsChart.jsx` keeps the lowest and highest reading per pixel column, so peaks survive at any range. Lines break at gaps longer than 2.5 reading intervals.
   - Colors come from the dataviz reference palette; each gauge's color is fixed by its position in the location.
+- **Station map** (`src/map/`, `#/map`): every served station on a MapLibre GL map (react-map-gl), loaded lazily. Stations are DOM `<Marker>`s holding `<button>`s so each stays keyboard-reachable; future data layers (e.g. WeatherNext) go in as `<Source>`/`<Layer>`. The base map is OpenFreeMap's free hosted style (`BASE_STYLE` in `StationMap.jsx`): no key, no billing. Keep the project at $0: don't switch to a paid or billed tile source.
 - **Landing page:** the live-gauge panel in `App.jsx` still calls NOAA directly (last 24h for the three NYC gauges), not the backend.
 - **Planned endpoints:** the landing page's endpoint list includes `/risk` and `/forecast`, labelled "(planned)". `/historical`, `/latest` and `/predictions` exist (`/latest` without forecasts so far).
 - **Landing copy:** describe what exists today and the plan's goal as a goal. The sample record is labelled illustrative on screen, the slider is an "example trigger level", and the "Contact us" buttons stay hidden until `CONTACT_HREF` is a real link.

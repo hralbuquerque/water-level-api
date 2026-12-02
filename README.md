@@ -19,6 +19,12 @@ Use **Historical** to pick a location, a date range (or **Latest** for the last 
 
 If port 3000 is taken, run the backend with `PORT=3001 npm run dev` and the frontend with `API_TARGET=http://localhost:3001 npm run dev`.
 
+When deploying the backend, set these in `backend/.env`:
+
+- `CORS_ORIGINS`: comma-separated origins allowed to call the API from a browser, e.g. `https://water.example.com` (default: the local Vite servers, `http://localhost:5173` and `:4173`).
+- `RATE_LIMIT`: requests per client IP per minute (default 60; `0` turns it off). `/health` is never limited. Over the limit, the API returns `429` with a JSON `error`.
+- `TRUST_PROXY`: set behind a load balancer or reverse proxy (e.g. `1` for one hop) so the limit applies to each real client rather than to the proxy.
+
 ## API
 
 | Endpoint | Returns |

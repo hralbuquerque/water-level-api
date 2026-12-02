@@ -3,15 +3,18 @@
  *
  * Routes
  *   #/historical?...  -> ReadingsPage (search and chart NOAA readings via our API)
+ *   #/map?...         -> MapPage (every station on a map, linking to its readings)
  *   anything else     -> Home (marketing page with a live NOAA gauge panel)
  *
  * Hash routing keeps this a static site (no server rewrites, no router library),
  * and lets the landing page keep its plain "#how" style section links.
  */
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import "./global.css";
 import ReadingsPage from "./historical/ReadingsPage.jsx";
 import ReadingsChart from "./historical/ReadingsChart.jsx";
+// Loaded on demand: MapLibre is large and only the map page needs it
+const MapPage = lazy(() => import("./map/MapPage.jsx"));
 import { ActionButton, Surface, Tag } from "./theme/Primitives.jsx";
 import ThemeSwitcher from "./theme/ThemeSwitcher.jsx";
 import Section from "./components/Section.jsx";
@@ -190,8 +193,8 @@ function GaugePanel() {
   );
 }
 
-// Hash routes: "#/historical..." is the historical page; anything else is the
-// landing page, where "#how" style hashes stay in-page section links.
+// Hash routes: "#/historical..." is the historical page, "#/map..." the station map;
+// anything else is the landing page, where "#how" style hashes stay in-page section links.
 function useRoute() {
   const [hash, setHash] = useState(() => window.location.hash);
   useEffect(() => {
@@ -199,13 +202,15 @@ function useRoute() {
     window.addEventListener("hashchange", onChange);
     return () => window.removeEventListener("hashchange", onChange);
   }, []);
-  return hash.startsWith("#/historical") ? "historical" : "home";
+  if (hash.startsWith("#/historical")) return "historical";
+  if (hash.startsWith("#/map")) return "map";
+  return "home";
 }
 
 /**
- * Top navigation shared by both pages, with the company theme switcher
+ * Top navigation shared by every page, with the company theme switcher
  * (Lapis / Ghost; the choice is remembered in localStorage by ThemeProvider).
- * Section links ("#how") work from the historical page too: they switch the
+ * Section links ("#how") work from the other pages too: they switch the
  * route to Home, which then scrolls to them.
  */
 function SiteHeader({ route }) {
@@ -216,6 +221,7 @@ function SiteHeader({ route }) {
         <nav>
           <a href="#live">Live gauge</a>
           <a href="#/historical" aria-current={route === "historical" ? "page" : undefined}>Readings</a>
+          <a href="#/map" aria-current={route === "map" ? "page" : undefined}>Station map</a>
           <a href="#how">How it works</a>
           <a href="#endpoints">Endpoints</a>
           <a href="#record">Data</a>
@@ -238,7 +244,7 @@ export default function App() {
     <div className="app-root">
       <div className="app-wrap">
         <SiteHeader route={route} />
-        {route === "historical" ? <ReadingsPage /> : <Home />}
+        {route === "historical" ? <ReadingsPage /> : route === "map" ? <Suspense fallback={<p className="app-muted" style={{ padding: 24 }}>Loading map…</p>}><MapPage /></Suspense> : <Home />}
       </div>
     </div>
   );
