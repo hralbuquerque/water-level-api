@@ -6,6 +6,7 @@
  * Tests mock the global `fetch`, so nothing here calls NOAA during tests.
  */
 
+import { runNoaaRequest, takePeakSlot } from './peakQueue.js';
 import { STATIONS, datumFor } from './stations.js';
 
 const NOAA_API_URL = 'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter';
@@ -129,7 +130,7 @@ export function splitDateRange(startDate, endDate, chunkDays = CHUNK_DAYS) {
 // station datums from: metadata says NAVD88, datagetter only accepts NAVD.
 const NOAA_DATUM_PARAM = { NAVD88: 'NAVD' };
 
-async function callNoaa(stationId, datum, params) {
+async function callNoaa(stationId, datum, params, signal = AbortSignal.timeout(NOAA_TIMEOUT_MS)) {
   const query = new URLSearchParams({
     station: stationId,
     ...params,
@@ -141,7 +142,7 @@ async function callNoaa(stationId, datum, params) {
   });
 
   const response = await fetch(`${NOAA_API_URL}?${query.toString()}`, {
-    signal: AbortSignal.timeout(NOAA_TIMEOUT_MS), // a hung request would otherwise stall the poller for minutes
+    signal, // without a time limit, a hung request would stall the poller for minutes
   });
 
   // NOAA can return an error as a non-2xx status or as a 200 with an `error` field.
@@ -161,13 +162,13 @@ async function callNoaa(stationId, datum, params) {
 }
 
 /** One date-range chunk of a product (see RESOLUTIONS). */
-async function fetchChunk(stationId, datum, startDate, endDate, config, extra = {}) {
+async function fetchChunk(stationId, datum, startDate, endDate, config, extra = {}, signal) {
   return callNoaa(stationId, datum, {
     product: config.product,
     ...extra,
     begin_date: toNoaaDate(startDate),
     end_date: toNoaaDate(endDate),
-  });
+  }, signal);
 }
 
 /**
@@ -258,56 +259,52 @@ async function mapWithLimit(items, limit, fn) {
 export const PEAK_MAX_DAYS = 1830;
 // Requests at once for one peak: enough for 3 years to finish within the deals repo monitor's 10 s timeout
 const PEAK_CONCURRENCY = 6;
-// Shared by all peak calls (not other endpoints), so many peaks at once can't exhaust memory or flood NOAA,
-// which answered 403 to a burst of 600 requests (ten 5-year peaks)
-const PEAK_TOTAL_CONCURRENCY = 12;
-const MAX_ACTIVE_PEAKS = 4; // a bond has up to 3 gauges
-const inPeakSlot = createLimiter(PEAK_TOTAL_CONCURRENCY);
-let activePeaks = 0;
-
-/** Returns run(fn), which calls fn once fewer than `limit` others are running. */
-function createLimiter(limit) {
-  let running = 0;
-  const waiting = [];
-  return async (fn) => {
-    if (running >= limit) await new Promise((resolve) => waiting.push(resolve)); // the finishing call hands over its slot
-    else running++;
-    try {
-      return await fn();
-    } finally {
-      if (waiting.length) waiting.shift()();
-      else running--;
-    }
-  };
-}
+// Whole lookup. 5 years took 6 s; past this NOAA is stuck, and the monitor gave up at 10 s
+const PEAK_DEADLINE_MS = 30_000;
 
 /**
  * The highest 6-minute reading over a range, which is what a bond settles on.
  * NOAA having nothing for the whole range (an outage) gives `peak: null`. Any
  * failed request rejects instead: a peak from part of the data could be too low.
  * Each chunk is cut down to its peak and gaps as it arrives, since 5 years is
- * about 440k readings. Rejects with `code: 'BUSY'` when too many peaks are running.
+ * about 440k readings.
  *
+ * Rejects with `code` 'BUSY' or 'CALLER_BUSY' when there is no slot (see peakQueue.js),
+ * or 'TIMEOUT' after PEAK_DEADLINE_MS. However it ends, no NOAA request is left running.
+ *
+ * @param {{ caller?: Object, signal?: AbortSignal }} [options] - `caller` as for
+ *   takePeakSlot; aborting `signal` stops the lookup
  * @returns {Promise<{ peak: Object|null, coverage: Object }>} `peak` is a reading (the
  *   earliest, if several tie); see findGaps for `coverage`
  */
-export async function fetchPeak(stationId, startDate, endDate, requestedDatum) {
+export async function fetchPeak(stationId, startDate, endDate, requestedDatum, { caller = {}, signal } = {}) {
   const datum = datumFor(stationId, requestedDatum);
-  if (activePeaks >= MAX_ACTIVE_PEAKS) {
-    throw Object.assign(new Error('too many peak requests are running; try again shortly'), { code: 'BUSY' });
-  }
-  activePeaks++;
+  signal?.throwIfAborted();
+  const releaseSlot = takePeakSlot(caller);
+  const stop = new AbortController();
+  const onCallerAbort = () => stop.abort(signal.reason);
+  signal?.addEventListener('abort', onCallerAbort);
+  const deadline = setTimeout(() => {
+    stop.abort(Object.assign(new Error(`the peak took longer than ${PEAK_DEADLINE_MS / 1000} seconds to load from NOAA`), { code: 'TIMEOUT' }));
+  }, PEAK_DEADLINE_MS);
+
+  const fetchPart = async ([from, to]) => {
+    const data = await fetchChunk(stationId, datum, from, to, RESOLUTIONS['6min'], {}, stop.signal);
+    const readings = data === null ? [] : parseReadings(data, { station: String(stationId), datum, units: UNITS });
+    return { peak: highest(readings), coverage: findGaps(readings, from, to, '6min') };
+  };
   try {
-    const parts = await mapWithLimit(chunkRange(startDate, endDate, RESOLUTIONS['6min'].chunkDays), PEAK_CONCURRENCY, ([from, to]) =>
-      inPeakSlot(async () => {
-        const data = await fetchChunk(stationId, datum, from, to, RESOLUTIONS['6min']);
-        const readings = data === null ? [] : parseReadings(data, { station: String(stationId), datum, units: UNITS });
-        return { peak: highest(readings), coverage: findGaps(readings, from, to, '6min') };
-      })
+    const parts = await mapWithLimit(chunkRange(startDate, endDate, RESOLUTIONS['6min'].chunkDays), PEAK_CONCURRENCY, (chunk) =>
+      runNoaaRequest(() => fetchPart(chunk), { monitor: caller.monitor, signal: stop.signal })
     );
     return { peak: highest(parts.map((p) => p.peak).filter(Boolean)), coverage: joinCoverage(parts.map((p) => p.coverage), STEP_MS['6min']) };
+  } catch (err) {
+    throw stop.signal.aborted ? stop.signal.reason : err; // an aborted fetch can surface as another error
   } finally {
-    activePeaks--;
+    clearTimeout(deadline);
+    signal?.removeEventListener('abort', onCallerAbort);
+    stop.abort(); // after a failure, the other requests are still running
+    releaseSlot();
   }
 }
 

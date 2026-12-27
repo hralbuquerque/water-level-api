@@ -23,6 +23,7 @@ When deploying the backend, set these in `backend/.env`:
 
 - `CORS_ORIGINS`: comma-separated origins allowed to call the API from a browser, e.g. `https://water.example.com` (default: the local Vite servers, `http://localhost:5173` and `:4173`).
 - `RATE_LIMIT`: requests per client IP per minute (default 60; `0` turns it off). `/health` is never limited. Over the limit, the API returns `429` with a JSON `error`.
+- `MONITOR_KEY`: a secret of at least 32 characters for the deals repo's monitor (make one with `openssl rand -hex 32`). Calls that send it as `Authorization: Bearer <key>` skip the per-minute limits and get `/peak` slots nobody else can use. Set the same value in the deals repo's server settings, never in a browser. A wrong key returns `401`.
 - `TRUST_PROXY`: set behind a load balancer or reverse proxy (e.g. `1` for one hop) so the limit applies to each real client rather than to the proxy.
 
 ## API
@@ -57,7 +58,9 @@ curl "http://localhost:3000/stations/8518750/historical?start=2012-10-29T20:00&e
 curl "http://localhost:3000/stations/8518750/historical?start=earliest&end=2026-01-01&resolution=auto"
 ```
 
-`/peak` takes `start` and `end` (up to 1,830 days, about 5 years) and `datum`. It returns `peak`, a reading like the ones below, and `coverage`. `peak` is `null` when NOAA has no data for the whole period, which means unknown, not "level not reached". If any part of the period can't be fetched the call returns `502`, so a peak never comes from partly loaded data. `503` means too many peak requests are running; try again shortly.
+`/peak` takes `start` and `end` (up to 1,830 days, about 5 years) and `datum`. It returns `peak`, a reading like the ones below, and `coverage`. `peak` is `null` when NOAA has no data for the whole period, which means unknown, not "level not reached". If any part of the period can't be fetched the call returns `502`, so a peak never comes from partly loaded data. A lookup that takes over 30 seconds returns `504`.
+
+Without the monitor key, each client can run one peak at a time and 6 a minute (`429` beyond that), and all such clients share two slots (`503` when both are taken). `Retry-After` says when to try again.
 
 ```bash
 curl "http://localhost:3000/stations/8518750/peak?start=2012-10-28T00:00:00Z&end=2012-10-31T23:59:59Z"

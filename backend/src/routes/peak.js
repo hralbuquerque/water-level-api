@@ -4,6 +4,9 @@ import { meta, parseBounds, parseStationRequest } from './shared.js';
 
 const router = Router();
 
+// Errors from fetchPeak that aren't a NOAA failure (502)
+const STATUS = { CALLER_BUSY: 429, BUSY: 503, TIMEOUT: 504 };
+
 // The highest 6-minute reading at a gauge over a bond's risk period: the number a
 // bond settles on. `peak` is null when NOAA had no data for the whole period, which
 // means unknown, not "level not reached"; so does any `coverage.missing` above 0.
@@ -19,12 +22,19 @@ router.get('/stations/:id/peak', async (req, res) => {
     return res.status(400).json({ error: rangeError });
   }
 
+  const disconnected = new AbortController();
+  res.on('close', () => disconnected.abort()); // does nothing once the lookup is over
+
   try {
-    const { peak, coverage } = await fetchPeak(station.id, start, end, datum.requested);
+    const { peak, coverage } = await fetchPeak(station.id, start, end, datum.requested, {
+      caller: { monitor: req.isMonitor, id: req.ip },
+      signal: disconnected.signal,
+    });
     res.json({ station: station.id, name: station.name, start, end, ...meta('6min', datum.shared), peak, coverage });
   } catch (err) {
-    if (err.code === 'BUSY') return res.status(503).set('Retry-After', '10').json({ error: err.message });
-    res.status(502).json({ error: err.message });
+    if (disconnected.signal.aborted) return; // nobody to answer
+    if (err.code === 'BUSY' || err.code === 'CALLER_BUSY') res.set('Retry-After', '10');
+    res.status(STATUS[err.code] ?? 502).json({ error: err.message });
   }
 });
 

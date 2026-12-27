@@ -81,26 +81,6 @@ describe('GET /stations/:id/peak', () => {
     expect(res.body.coverage.gaps).toContainEqual({ start: '2012-01-31T23:48:00.000Z', end: '2012-02-01T00:06:00.000Z', missing: 4 });
   });
 
-  test('limits the work across all callers, turns extra ones away, and recovers', async () => {
-    let now = 0;
-    let most = 0;
-    stubNoaa(async () => {
-      most = Math.max(most, ++now);
-      await new Promise((r) => setTimeout(r, 5));
-      now--;
-      return [row('2012-01-01 00:00', '4')];
-    });
-    const app = buildApp({ env: {} });
-    const call = () => request(app).get('/stations/8518750/peak?start=2012-01-01&end=2012-12-31');
-    const results = await Promise.all(Array.from({ length: 14 }, call));
-    const busy = results.filter((r) => r.status === 503);
-    expect(busy).toHaveLength(10);
-    expect(busy[0].headers['retry-after']).toBe('10');
-    expect(results.filter((r) => r.status === 200)).toHaveLength(4);
-    expect(most).toBe(12);
-    expect((await call()).status).toBe(200);
-  });
-
   test('rejects bad requests without calling NOAA', async () => {
     const calls = stubNoaa(() => []);
     const range = 'start=2012-01-01&end=2012-01-02';
@@ -111,6 +91,150 @@ describe('GET /stations/:id/peak', () => {
     const tooLong = await get('/stations/8518750/peak?start=2010-01-01&end=2016-01-01');
     expect(tooLong.body.error).toBe('range is 2192 days; the maximum for a peak is 1830');
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('sharing the peak endpoint', () => {
+  const KEY = 'k'.repeat(32);
+  const YEAR = '/stations/8518750/peak?start=2012-01-01&end=2012-12-31'; // 12 NOAA requests
+  const newApp = (env = {}) => buildApp({ env: { MONITOR_KEY: KEY, TRUST_PROXY: '1', ...env } });
+  // .then() sends the request now rather than when it is awaited
+  const callAs = (app, ip, path = YEAR) => request(app).get(path).set('X-Forwarded-For', ip).then((r) => r);
+  const callMonitor = (app, path = YEAR) => request(app).get(path).set('Authorization', `Bearer ${KEY}`).then((r) => r);
+
+  /** NOAA requests that wait until answered, and fail when aborted, as fetch does. */
+  function heldNoaa() {
+    const held = [];
+    vi.stubGlobal('fetch', (url, { signal }) => new Promise((resolve, reject) => {
+      const call = { begin: new URL(url).searchParams.get('begin_date'), station: new URL(url).searchParams.get('station'), open: true };
+      const answer = (body) => () => { call.open = false; resolve({ ok: true, json: async () => body }); };
+      call.answer = answer({ data: [row('2012-01-01 00:00', '4')] });
+      call.fail = answer({ error: { message: 'Service unavailable' } });
+      signal.addEventListener('abort', () => { call.open = false; reject(signal.reason); });
+      held.push(call);
+    }));
+    return held;
+  }
+  const open = (held) => held.filter((c) => c.open);
+  const until = (check) => vi.waitFor(() => expect(check()).toBe(true));
+  async function finish(held, ...calls) {
+    let done = false;
+    const all = Promise.all(calls).finally(() => { done = true; });
+    while (!done) {
+      open(held).forEach((c) => c.answer());
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    return all;
+  }
+
+  test('public callers get two slots, one each, and the monitor still gets three', async () => {
+    const held = heldNoaa();
+    const app = newApp();
+    const first = callAs(app, '1.1.1.1');
+    const second = callAs(app, '2.2.2.2');
+    await until(() => open(held).length === 12);
+
+    const again = await callAs(app, '1.1.1.1');
+    expect([again.status, again.headers['retry-after']]).toEqual([429, '10']);
+    const third = await callAs(app, '3.3.3.3');
+    expect([third.status, third.headers['retry-after']]).toEqual([503, '10']);
+
+    const results = await finish(held, first, second, callMonitor(app), callMonitor(app), callMonitor(app));
+    expect(results.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+    expect((await finish(held, callAs(app, '3.3.3.3')))[0].status).toBe(200); // the slots came back
+  });
+
+  test('the monitor can use every slot but no more, with 12 NOAA requests at once', async () => {
+    const held = heldNoaa();
+    const app = newApp();
+    const calls = Array.from({ length: 6 }, () => callMonitor(app));
+    expect((await Promise.race(calls)).status).toBe(503);
+    await until(() => open(held).length === 12);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(open(held)).toHaveLength(12);
+    const statuses = (await finish(held, ...calls)).map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 503]);
+  });
+
+  test("the monitor's NOAA requests go before waiting public ones", async () => {
+    const held = heldNoaa();
+    const app = newApp();
+    const calls = [callAs(app, '1.1.1.1'), callAs(app, '2.2.2.2')];
+    await until(() => open(held).length === 12);
+    calls.push(callMonitor(app, YEAR.replace('8518750', '8531680')));
+    await new Promise((r) => setTimeout(r, 50)); // its 6 requests are waiting
+    open(held).slice(0, 6).forEach((c) => c.answer());
+    await until(() => held.length === 18);
+    expect(held.slice(12).map((c) => c.station)).toEqual(Array(6).fill('8531680'));
+    await finish(held, ...calls);
+  });
+
+  test('a caller that disconnects frees its slot and stops its NOAA requests', async () => {
+    const held = heldNoaa();
+    const app = newApp();
+    const server = app.listen(0);
+    try {
+      const leaving = new AbortController();
+      const { get: httpGet } = await import('node:http');
+      const req = httpGet({ port: server.address().port, path: YEAR, signal: leaving.signal });
+      req.on('error', () => {});
+      await until(() => open(held).length === 6);
+      leaving.abort();
+      await until(() => open(held).length === 0);
+      expect(held).toHaveLength(6); // the other 6 were never sent
+    } finally {
+      server.close();
+    }
+  });
+
+  test('one failed request stops the rest', async () => {
+    const held = heldNoaa();
+    const call = callAs(newApp(), '1.1.1.1');
+    await until(() => open(held).length === 6);
+    held[0].fail();
+    expect((await call).status).toBe(502);
+    expect(open(held)).toHaveLength(0);
+    expect(held).toHaveLength(6);
+  });
+
+  test('a lookup NOAA leaves hanging ends after 30 seconds with a 504', async () => {
+    const held = heldNoaa();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const call = callAs(newApp(), '1.1.1.1');
+      while (open(held).length < 6) await new Promise((r) => setImmediate(r));
+      vi.advanceTimersByTime(29_999);
+      expect(open(held)).toHaveLength(6);
+      vi.advanceTimersByTime(1);
+      const res = await call;
+      expect(res.status).toBe(504);
+      expect(res.body.error).toMatch(/30 seconds/);
+      expect(open(held)).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('allows 6 peaks a minute per caller; the monitor is not limited', async () => {
+    stubNoaa(() => [row('2012-01-01 00:00', '4')]);
+    const app = newApp({ RATE_LIMIT: '7' });
+    const day = '/stations/8518750/peak?start=2012-01-01&end=2012-01-01';
+    for (let i = 0; i < 6; i++) expect((await callAs(app, '1.1.1.1', day)).status).toBe(200);
+    const res = await callAs(app, '1.1.1.1', day);
+    expect([res.status, res.body.error]).toEqual([429, 'too many peak requests: the limit is 6 per minute']);
+    expect((await callAs(app, '2.2.2.2', day)).status).toBe(200);
+    for (let i = 0; i < 9; i++) expect((await callMonitor(app, day)).status).toBe(200);
+  });
+
+  test('refuses a wrong key, on a server with or without one, and a short MONITOR_KEY', async () => {
+    const calls = stubNoaa(() => []);
+    for (const env of [{ MONITOR_KEY: KEY }, {}]) {
+      const res = await request(buildApp({ env })).get(YEAR).set('Authorization', 'Bearer wrong');
+      expect(res.status).toBe(401);
+      expect(res.body.error).toMatch(/monitor key/);
+    }
+    expect(calls).toHaveLength(0);
+    expect(() => buildApp({ env: { MONITOR_KEY: 'short' } })).toThrow(/32 characters/);
   });
 });
 

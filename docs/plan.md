@@ -46,10 +46,10 @@ Checked against the running API on Dec 26, 2026.
 | 3 | Peak via a new `max(readings[].v)` aggregate | Returns every reading | **Done Dec 27:** `value_path` is `peak.v` |
 | 4 | `start` and `end` filled from timestamps | Accepts only `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`; seconds or `Z` return 400 | **Done Dec 27:** full UTC timestamps accepted |
 | 5 | An outage rule per leg | A window with no data returns 502, the same as a NOAA failure | **Done Dec 27** on the peak endpoint: `peak: null` |
-| 6 | Calls through one proxy | 60 requests a minute per client IP, shared by everyone behind it | Raise the limit for the proxy, or use a key |
+| 6 | Calls through one proxy | 60 requests a minute per client IP, shared by everyone behind it | **Done Dec 27:** calls with the monitor key skip the limit and get reserved peak slots. The key must be set on both sides |
 | 7 | A reachable API | Localhost only | Hosting |
 
-In the deals repo, the monitor also needs changes before it can call us: it requires a named secret (the NOAA spec has `auth: null`), doesn't fill in `{stationId}`, `{active_start}` or `{now}`, and reads `max_report_age` in days where the NOAA spec uses 3600 seconds.
+In the deals repo, the monitor also needs changes before it can call us: it doesn't fill in `{stationId}`, `{active_start}` or `{now}`, and reads `max_report_age` in days where the NOAA spec uses 3600 seconds. It also requires a named secret: the NOAA spec's `auth: null` should name the monitor key, which it already sends the way this API expects (`Authorization: Bearer`).
 
 **Peak endpoint (built Dec 27, 2026, except "as of"):** `GET /stations/:id/peak?start=&end=&datum=` returns the highest 6-minute reading over a bond of up to 5 years: value, time, datum, preliminary or verified, coverage (missing readings and gaps) and `retrievedAt`. An optional "as of" time would answer from our stored record.
 
