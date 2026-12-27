@@ -2,7 +2,7 @@
 
 An API and web page for NOAA tide-gauge water levels. The goal (see `docs/plan.md`) is a data layer parametric (catastrophe) bonds can be written and settled against. A parametric bond pays out when a gauge reading crosses a threshold. The reference case is the MTA's storm-surge bond, which pays on New York City tide gauges.
 
-Today it reads and compares the data; whether a real bond triggers is decided under its terms by its calculation agent. There is no stored settlement record yet, and no trigger evaluator.
+Today it reads and compares the data; whether a real bond triggers is decided under its terms by its calculation agent. A poller can record live readings to a local file; there is no trigger evaluator yet.
 
 Data comes live from the [NOAA CO-OPS Data API](https://api.tidesandcurrents.noaa.gov/api/prod/). No API key is needed.
 
@@ -19,6 +19,12 @@ Use **Historical** to pick a location, a date range (or **Latest** for the last 
 
 If port 3000 is taken, run the backend with `PORT=3001 npm run dev` and the frontend with `API_TARGET=http://localhost:3001 npm run dev`.
 
+When deploying the backend, set these in `backend/.env`:
+
+- `CORS_ORIGINS`: comma-separated origins allowed to call the API from a browser, e.g. `https://water.example.com` (default: the local Vite servers, `http://localhost:5173` and `:4173`).
+- `RATE_LIMIT`: requests per client IP per minute (default 60; `0` turns it off). `/health` is never limited. Over the limit, the API returns `429` with a JSON `error`.
+- `TRUST_PROXY`: set behind a load balancer or reverse proxy (e.g. `1` for one hop) so the limit applies to each real client rather than to the proxy.
+
 ## API
 
 | Endpoint | Returns |
@@ -31,6 +37,7 @@ If port 3000 is taken, run the backend with `PORT=3001 npm run dev` and the fron
 | `GET /stations/:stationId/latest` | Most recent reading from one gauge |
 | `GET /locations/:location/predictions` | NOAA tide predictions for every gauge in a location |
 | `GET /stations/:stationId/predictions` | NOAA tide predictions for one gauge |
+| `GET /stations/:id/peak` | One gauge's highest 6-minute reading over a period |
 | `GET /health` | `{ status: "ok" }` |
 
 `/historical` takes:
@@ -49,6 +56,14 @@ curl "http://localhost:3000/locations/nyc/historical?start=2012-10-28&end=2012-1
 curl "http://localhost:3000/stations/8518750/historical?start=2012-10-29T20:00&end=2012-10-30T04:00"
 curl "http://localhost:3000/stations/8518750/historical?start=earliest&end=2026-01-01&resolution=auto"
 ```
+
+`/peak` takes `start` and `end` (up to 1,830 days, about 5 years) and `datum`. It returns `peak`, a reading like the ones below, and `coverage`. `peak` is `null` when NOAA has no data for the whole period, which means unknown, not "level not reached". If any part of the period can't be fetched the call returns `502`, so a peak never comes from partly loaded data. `503` means too many peak requests are running; try again shortly.
+
+```bash
+curl "http://localhost:3000/stations/8518750/peak?start=2012-10-28T00:00:00Z&end=2012-10-31T23:59:59Z"
+```
+
+`start` and `end` can also be full UTC timestamps (`2012-10-29T14:30:00Z`) on every endpoint that takes them. A start with seconds rounds up to the next minute, and an end rounds down.
 
 Each reading looks like `{ "t": "2012-10-30T01:24:00.000Z", "v": 14.055, "s": 0.046, "f": "0,0,0,0", "q": "v" }`:
 - `t` is the UTC time.
@@ -74,6 +89,17 @@ Each gauge also has `coverage`: `{ expected, missing, gaps: [{ start, end, missi
 | `daily` | Unlimited | Verified only, 1–2 months behind. Back to the early 1900s at many gauges. |
 
 `auto` uses 6-minute data up to 92 days, hourly up to about 3 years, and daily beyond that.
+
+## Recording live readings
+
+```bash
+cd backend && npm run poll                               # NYC gauges, every 60 s, until Ctrl+C
+npm run poll -- --station 8518750 --once                 # one gauge, one poll
+```
+
+The poller saves new 1-minute and 6-minute readings to `backend/data/readings.jsonl` (not committed), each with `observedAt`, the time we saw it. When NOAA revises or verifies a reading, the new version is added as another row and the old one is kept. After downtime it backfills from the last stored reading, up to 30 days of 1-minute and 60 days of 6-minute data. `STALE` in the log means a gauge has no reading from the last 20 minutes.
+
+It runs separately from the API server, and only while its machine is on. Run one poller per file.
 
 ## Things worth knowing
 

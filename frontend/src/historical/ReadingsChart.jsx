@@ -6,9 +6,9 @@
  * trigger is about and it is hard to see on top of a several-foot tide.
  * Used by the readings page and by the landing page's live panel.
  *
- * Encodings: observed solid, predicted dotted, preliminary readings dashed (only
- * when a view mixes preliminary and verified; otherwise a note says which), the
- * stretch at or above the trigger gets a wide halo. None of these rely on hue.
+ * Encodings: observed solid (preliminary and verified alike; a note says which
+ * the view holds, and the tooltip gives each reading's status), predicted dotted,
+ * the stretch at or above the trigger gets a wide halo. None of these rely on hue.
  *
  * Zooming changes only the time axis: both y axes stay fitted to all the loaded data,
  * so values keep their vertical position while zooming and panning.
@@ -54,7 +54,7 @@ function nearestIndex(times, t) {
  * per pixel column (in time order) so peaks survive however many points there are.
  * The line breaks at missing values and at gaps longer than `gapMs`.
  */
-function buildPath(times, values, x, y, gapMs, i0 = 0, i1 = times.length, skip = null) {
+function buildPath(times, values, x, y, gapMs, i0 = 0, i1 = times.length) {
   const parts = [];
   let penDown = false;
   let col = null;
@@ -74,8 +74,7 @@ function buildPath(times, values, x, y, gapMs, i0 = 0, i1 = times.length, skip =
   for (let i = i0; i < i1; i++) {
     const v = values[i];
     // A missing value lifts the pen, so the line shows a gap instead of bridging it.
-    // `skip` does the same for readings drawn by another path (e.g. preliminary ones).
-    if (v === null || skip?.(i)) {
+    if (v === null) {
       flush();
       penDown = false;
       col = null;
@@ -178,7 +177,7 @@ export default function ReadingsChart({
   const resid = useMemo(() => series.map((s, k) => residualSeries(s, preds[k])), [series, preds]);
   const hasResid = resid.some(Boolean);
   // Preliminary vs verified, per gauge: is any reading preliminary, and is any not?
-  // Only a gauge that mixes both gets dashed preliminary stretches; otherwise a note says which.
+  // Every line is solid; the note above the chart says which the view holds.
   const quality = useMemo(
     () => series.map((s) => {
       let p = false;
@@ -290,24 +289,13 @@ export default function ReadingsChart({
     const xt = timeTicks(t0, t1, Math.max(3, Math.floor(plotW / 80)));
     // Break a line where readings are more than 2.5 intervals apart (a real gap, not jitter).
     // Only the readings in view (plus one either side) are walked.
-    // A gauge mixing preliminary and verified readings gets two paths: verified solid,
-    // preliminary dashed. The preliminary one also takes the verified reading on either
-    // side of each stretch, so the two join up instead of leaving a false gap.
     const paths = [];
-    const prelimPaths = [];
     const fullPaths = []; // every reading, for the at-or-above-trigger halo
-    series.forEach((s, k) => {
+    series.forEach((s) => {
       const [i0, i1] = visibleRange(s.times, t0, t1);
       const all = buildPath(s.times, s.values, x, y, stepMs * 2.5, i0, i1);
+      paths.push(all);
       fullPaths.push(all);
-      if (!quality[k].mixed) {
-        paths.push(all);
-        prelimPaths.push(null);
-        return;
-      }
-      const isP = (i) => s.readings[i]?.q === 'p';
-      paths.push(buildPath(s.times, s.values, x, y, stepMs * 2.5, i0, i1, isP));
-      prelimPaths.push(buildPath(s.times, s.values, x, y, stepMs * 2.5, i0, i1, (i) => !(isP(i) || isP(i - 1) || isP(i + 1))));
     });
     const predPaths = preds.map((p) => {
       if (!p) return null;
@@ -331,7 +319,7 @@ export default function ReadingsChart({
       });
       res = { yr, rTicks, rPaths, peak: rIn?.peak ?? null };
     }
-    return { t0, t1, x, y, yTicks, yLo, yHi, xt, paths, prelimPaths, fullPaths, predPaths, res, peak: inView?.peak ?? null };
+    return { t0, t1, x, y, yTicks, yLo, yHi, xt, paths, fullPaths, predPaths, res, peak: inView?.peak ?? null };
   }, [series, preds, resid, hasResid, quality, overview, yFit, view, width, plotW, plotH, resTop, stepMs]);
 
   if (!overview) {
@@ -340,7 +328,7 @@ export default function ReadingsChart({
   // First render: draw an empty frame of the right height so it can be measured without a layout jump
   if (!width || !layout) return <div className="hx-chart" ref={wrapRef} style={{ height: svgH + 12 }} />;
 
-  const { t0, t1, x, y, yTicks, yLo, yHi, xt, paths, prelimPaths, fullPaths, predPaths, res, peak } = layout;
+  const { t0, t1, x, y, yTicks, yLo, yHi, xt, paths, fullPaths, predPaths, res, peak } = layout;
   const { ox } = overview;
   const toT = (px) => t0 + ((px - M.left) / plotW) * (t1 - t0);
   const fromOverview = (px) => full[0] + ((px - M.left) / plotW) * (full[1] - full[0]);
@@ -553,10 +541,9 @@ export default function ReadingsChart({
   const surgeText = resPeak
     ? `Largest surge ${formatResidual(resPeak.v)}${many ? ` at ${resPeak.name}` : ''}, ${formatDateTime(isoOf(resPeak.t))}`
     : null;
-  // Preliminary vs verified, said in words (the dashed style only appears when a gauge mixes both)
   const anyMixed = quality.some((q) => q.mixed);
   const qualityText = anyMixed
-    ? 'Dashed = preliminary (not yet verified)'
+    ? 'Mixed preliminary and verified (hover a reading for its status)'
     : quality.every((q) => q.p && !q.v)
       ? 'All preliminary (not yet verified)'
       : quality.every((q) => !q.p)
@@ -708,7 +695,6 @@ export default function ReadingsChart({
             {paths.map((d, i) => (
               <path key={series[i].id} d={d} className="hx-line" style={{ stroke: series[i].color }} />
             ))}
-            {prelimPaths.map((d, i) => d && <path key={`q-${series[i].id}`} d={d} className="hx-line hx-line-prelim" style={{ stroke: series[i].color }} />)}
           </g>
 
           {/* Peak label: only the single highest reading in view is labelled, and it hides while hovering */}

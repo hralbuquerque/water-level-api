@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`water-level-api` is a data layer over NOAA CO-OPS tide gauges. Its goal (`docs/plan.md`) is to track and settle parametric (catastrophe) bond triggers; today it serves and compares readings, with no stored settlement record or trigger evaluator yet. The reference deal is the MTA's MetroCat Re storm-surge bond, which pays out on NYC gauge readings. A location resolves to its gauges (`nyc` → The Battery, Sandy Hook, Kings Point), and station IDs stay available underneath.
+`water-level-api` is a data layer over NOAA CO-OPS tide gauges. Its goal (`docs/plan.md`) is to track and settle parametric (catastrophe) bond triggers; today it serves and compares readings, with a poller that records live readings but no trigger evaluator yet. The reference deal is the MTA's MetroCat Re storm-surge bond, which pays out on NYC gauge readings. A location resolves to its gauges (`nyc` → The Battery, Sandy Hook, Kings Point), and station IDs stay available underneath.
 
 Settlement needs an auditable record of the reading behind a trigger: which gauge, what time, what value, and whether NOAA had it as **preliminary (`q: "p"`) or verified (`q: "v"`)**. Preserve those fields in any change.
 
@@ -89,11 +89,13 @@ No linter or formatter is configured.
 | `GET /stations/:id/latest` | Most recent 1-minute reading from one gauge; 502 on a NOAA error |
 | `GET /locations/:loc/predictions?start=&end=[&interval=]` | NOAA tide predictions for every gauge in a location; a failing gauge gets `error` |
 | `GET /stations/:id/predictions?start=&end=[&interval=]` | NOAA tide predictions for one gauge |
+| `GET /stations/:id/peak?start=&end=` | One gauge's highest 6-minute reading over a bond's risk period, with `coverage` |
 
 - **Datum:** every readings and predictions route takes an optional `datum=MSL|NAVD88`. Without it each station uses its default (`datum` in STATIONS: MSL where it has one). A station without the requested datum is a 400; a station with neither MSL nor NAVD88 isn't served (404 with the reason, from `unsupportedStationError`). NOAA's metadata calls it NAVD88 but the datagetter only accepts `NAVD`, so `callNoaa` maps it.
 - **Predictions** (`fetchPredictions`, `PREDICTION_INTERVALS`): NOAA's `predictions` product, the astronomical tide only. `interval` is `1min`, `5min`, `6min` (default), `10min`, `15min`, `30min`, `hourly` or `hilo` (rows carry `type: 'high'|'low'`). Future dates are allowed. NOAA returns rows under `predictions`, not `data`. A station with no predictions is a 404; a subordinate station only allows `hilo`.
 
-- **Time ranges:** `start`/`end` accept `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm` (UTC). A date-only start is 00:00 and a date-only end is the whole day. `fetchReadings` splits the range into whole-day chunks, then puts the times back on the first and last NOAA request (`begin_date=20121029 20:00`). Daily data ignores times. The end may be later today, but not a future day.
+- **Peak** (`fetchPeak`): what the deals repo settles on. Up to `PEAK_MAX_DAYS`, fetched 6 chunks at a time so 3 years finishes inside its monitor's 10 s timeout. Each chunk is reduced to its peak and gaps on arrival, and limits shared by all callers cap the NOAA requests and peaks running at once (extra calls get a 503): NOAA answered 403 to a burst of 600 requests, so don't raise them without care. `peak: null` only when NOAA answered for the whole range and had nothing; any failed chunk is a 502, because a partial peak could be too low. Keep that distinction.
+- **Time ranges:** `start`/`end` accept `YYYY-MM-DD`, `YYYY-MM-DDTHH:mm` or a full timestamp with seconds and `Z`/`+00:00` (UTC only). `parseBounds` in `routes/shared.js` cuts timestamps to minutes, rounding a start up and an end down so nothing outside the range counts. A date-only start is 00:00 and a date-only end is the whole day. `fetchReadings` splits the range into whole-day chunks, then puts the times back on the first and last NOAA request (`begin_date=20121029 20:00`). Daily data ignores times. The end may be later today, but not a future day.
 - **Adding a route:** create a Router module in `src/routes/` (full paths, e.g. `/locations/:loc/risk`) and mount it in `routes/index.js`. Don't define routes in `app.js` or outside `routes/`.
 - **Latest** (`fetchLatest` in `noaa.js`): NOAA `one_minute_water_level` with `date=latest` (`LATEST_RESOLUTION = '1min'`). 1-minute rows have only `t` and `v`, so `s`/`f` are null and `q` is set to `'p'`: NOAA never verifies 1-minute data. Gauges transmit in 6-minute batches, so the latest minute can be up to ~6 minutes old. `reading` is `null` when the gauge reported nothing recently (outage or decommissioned), which is a 200, not an error. NOAA forecasts and DeepMind data from the plan are not included yet.
 
@@ -155,13 +157,20 @@ Daily readings (`parseDailyMaxMin`) have a different shape:
 - **Datum:** NOAA requires a datum on water-level requests.
 - **Date format:** NOAA wants dates as `YYYYMMDD`, so `toNoaaDate` converts from our `YYYY-MM-DD`.
 - **Errors:** NOAA reports errors either as a non-2xx status or as a 200 whose body has an `error` field. The body may not be JSON. `fetchReadings` handles all three cases and throws `Error("NOAA API error: ...")`.
-- **Paging:** each NOAA product has a per-request limit (`chunkDays`): 31 days for 6-minute, 365 for hourly, 3,650 for daily. `fetchReadings` uses `splitDateRange` to break the range into non-overlapping chunks of that size. It fetches them one after another and joins them, oldest first.
+- **Paging:** each NOAA product has a per-request limit (`chunkDays`): 31 days for 6-minute, 365 for hourly, 3,650 for daily. `fetchReadings` uses `splitDateRange` to break the range into non-overlapping chunks of that size. It fetches them one after another (`/peak` runs several at once) and joins them, oldest first.
 - **Daily, two sources:** NOAA computes daily max/min either from 6-minute data (`interval=6`, which keeps the true storm peak but only exists from the mid-1990s) or from hourly data (which reaches back to the 1910s–20s). `fetchDailyChunk` requests both and keeps the 6-minute value for any day that has one.
 - **Gaps:** NOAA reports a window with no data (a gauge outage, or a date before the station existed) as an error. A chunk like that is skipped and shows up in `coverage`. If every chunk is empty, the station fails with "No data was found".
 - **Coverage:** because empty chunks are skipped, readings can have holes. Every historical response gives each station `coverage` from `findGaps`: `{ expected, missing, gaps: [{ start, end, missing }] }`, counting timestamps NOAA returned nothing for and rows with a null value, up to now (from the first reading for `start=earliest`; by date for daily). Never describe a level as "never reached" when `missing > 0`.
 - **Other errors:** any other NOAA error in any chunk fails the whole station.
 - **Size:** a full year of 6-minute data is about 87,600 readings per station, roughly 30 MB of JSON for the three NYC gauges, and takes about 20 s. The resolution caps keep every response around that size or smaller. A full NYC daily history (back to 1910) comes to about 83k readings and takes about 10 s.
 - **Real outages:** NOAA itself sometimes returns rows with an empty value and all flags set (`f: "1,1,1,1"`), as during Sandy Hook's recovery in December 2012. These pass through with `v: null`.
+
+## Poller (`backend/src/poller.js`, run with `npm run poll`)
+
+- Records 1-minute and 6-minute readings through a store with three methods (`lastTime`, `currentSince`, `append`; contract in `src/readingStore.js`). The store is a local JSON Lines file for now; Supabase is planned as a second implementation of the same methods.
+- **Append-only:** a changed reading (`v`, `s`, `f` or `q`) is a new row with its own `observedAt`. Never update or delete rows.
+- Polls fetch a window (last 3 hours, or back to the last stored reading), not `fetchLatest`, which would miss readings within a batch. Stored 6-minute readings are re-read daily, up to 60 days back, to pick up verification.
+- `stale: true` or `error` means unknown, never "trigger not met".
 
 ## Adding a Location
 
@@ -212,9 +221,10 @@ test('returns readings', async () => {
   - `time.js` mirrors the backend's resolution limits so the form can explain them before a request. The API's 400 messages are still shown as-is.
   - `ReadingsChart.jsx` keeps the lowest and highest reading per pixel column, so peaks survive at any range. Lines break at gaps longer than 2.5 reading intervals.
   - Colors come from the dataviz reference palette; each gauge's color is fixed by its position in the location.
-- **Landing page:** the live-gauge panel in `App.jsx` still calls NOAA directly (last 24h for the three NYC gauges), not the backend.
+- **Station map** (`src/map/`, `#/map`): every served station on a MapLibre GL map (react-map-gl), loaded lazily. Stations are DOM `<Marker>`s holding `<button>`s so each stays keyboard-reachable; future data layers (e.g. WeatherNext) go in as `<Source>`/`<Layer>`. The base map is OpenFreeMap's free hosted style (`BASE_STYLE` in `StationMap.jsx`): no key, no billing. Keep the project at $0: don't switch to a paid or billed tile source.
+- **Landing page:** the live-gauge panel in `App.jsx` reads the last 24h through our API and refreshes about every 6 minutes while the page is visible. It shows each reading's age and how many readings arrived, and marks a reading older than 30 minutes "Not current". Keep those: an old value must never look live.
 - **Planned endpoints:** the landing page's endpoint list includes `/risk` and `/forecast`, labelled "(planned)". `/historical`, `/latest` and `/predictions` exist (`/latest` without forecasts so far).
-- **Landing copy:** describe what exists today and the plan's goal as a goal. The sample record is labelled illustrative on screen, the slider is an "example trigger level", and the "Contact us" buttons stay hidden until `CONTACT_HREF` is a real link.
+- **Landing copy:** describe what exists today and the plan's goal as a goal. The sample record is labelled illustrative on screen, the slider is an "example trigger level", and the hero "Contact us" button stays hidden until `CONTACT_HREF` is a real link.
 
 ## Theme (`frontend/src/theme/`)
 

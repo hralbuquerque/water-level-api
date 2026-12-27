@@ -7,13 +7,18 @@
 /* ---- App-level tokens derived from the theme ------------------------------ */
 :root {
   --app-ink: var(--rhodex-text-dark);
-  --app-muted: var(--rhodex-text-dark-muted);
+  --app-muted: var(--rhodex-text-dark-muted);       /* secondary text on cards */
+  --app-muted-page: var(--rhodex-text-dark-muted);  /* secondary text directly on the page background */
   --app-accent: var(--rhodex-accent);
   --app-danger: #B91C1C;   /* the theme primitives' "danger" red */
   --app-warning: #B45309;  /* the theme primitives' amber */
 }
 /* Lapis: square, brutalist; thin navy rules on the blue-gray gradient */
 :root[data-theme="lapis"] {
+  /* The gradient's darkest stop only reaches 4.5:1 with full ink */
+  --app-muted-page: var(--rhodex-text-dark);
+  --app-danger: #991B1B;   /* darker than the defaults: cards here are blue-gray, not white */
+  --app-warning: #7A3A06;
   --app-line: var(--rhodex-rule-color);
   --app-radius: 0px;
   --app-field: rgba(255, 255, 255, 0.6);
@@ -60,10 +65,10 @@
 /* ---- Header ---------------------------------------------------------------- */
 .app-nav { display: flex; flex-wrap: wrap; gap: 12px 24px; justify-content: space-between; align-items: center; padding: 20px 0; }
 .app-brand { font-weight: 700; letter-spacing: -0.01em; }
-.app-brand span { font-weight: 400; color: var(--app-muted); }
+.app-brand span { font-weight: 400; color: var(--app-muted-page); }
 .app-nav-right { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; }
 .app-nav nav { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 0.85rem; }
-.app-nav nav a { color: var(--app-muted); }
+.app-nav nav a { color: var(--app-muted-page); }
 .app-nav nav a:hover, .app-nav nav a[aria-current="page"] { color: var(--app-ink); text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px; }
 .app-nav nav a[aria-current="page"] { font-weight: 600; text-decoration-color: var(--app-accent); }
 
@@ -71,12 +76,12 @@
    "← RHODEX." back link and an optional toggle on one row, then title + subtitle */
 .page-head { padding: 12px 0 32px; }
 .page-head-top { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
-.page-back { font-family: 'IBM Plex Mono', monospace; font-size: 0.85rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--app-muted); }
+.page-back { font-family: 'IBM Plex Mono', monospace; font-size: 0.85rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--app-muted-page); }
 .page-back:hover { color: var(--app-ink); }
-.page-highlight { display: inline-flex; align-items: center; gap: 8px; color: var(--app-muted); font-size: 0.9rem; cursor: pointer; }
+.page-highlight { display: inline-flex; align-items: center; gap: 8px; color: var(--app-muted-page); font-size: 0.9rem; cursor: pointer; }
 .page-highlight input { width: 16px; height: 16px; accent-color: var(--app-accent); cursor: pointer; }
 .page-title { font-size: clamp(1.8rem, 4vw, 2.4rem); font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; margin: 16px 0 6px; }
-.page-sub { color: var(--app-muted); font-size: 1.05rem; margin: 0; }
+.page-sub { color: var(--app-muted-page); font-size: 1.05rem; margin: 0; }
 
 /* ---- Numbered section cards (components/Section.jsx) ------------------------
    The card itself is a theme Surface; this adds the header row, the hairline
@@ -135,11 +140,21 @@
 }
 .hp-copy { position: relative; }
 .hp-copy h1 { font-size: clamp(1.9rem, 4vw, 3rem); line-height: 1.08; letter-spacing: -0.03em; font-weight: 600; margin: 12px 0 20px; }
-.hp-copy p { max-width: 46ch; color: var(--app-muted); margin: 0 0 28px; }
+.hp-copy .app-eyebrow { color: var(--app-muted-page); }
+.hp-copy p { max-width: 46ch; color: var(--app-muted-page); margin: 0 0 28px; }
 .hp-actions { display: flex; gap: 12px; flex-wrap: wrap; }
 
 /* ---- Landing: live gauge panel ---------------------------------------------- */
-.hp-panel { padding: 20px; min-height: 380px; }
+/* Positioned so it paints above the hero glow, which would otherwise wash out the reading */
+.hp-panel { position: relative; padding: 20px; }
+.hp-panel.is-loading { min-height: 720px; } /* about the loaded height, so the page below doesn't jump */
+.hp-when { font-size: 0.8rem; }
+.hp-when strong { color: var(--app-ink); }
+.hp-stale { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--app-warning); border-radius: var(--app-radius); font-size: 0.85rem; }
+.hp-stale strong { color: var(--app-warning); }
+.hp-problem { display: grid; gap: 16px; }
+.hp-problem .hp-actions { align-items: center; }
+.hp-link { text-decoration: underline; text-underline-offset: 3px; font-size: 0.85rem; }
 .hp-tabs { display: flex; gap: 4px; margin-bottom: 18px; border-bottom: 1px solid var(--app-line); }
 .hp-tab { padding: 8px 12px; margin-bottom: -1px; font-size: 0.85rem; color: var(--app-muted); cursor: pointer; border-bottom: 2px solid transparent; }
 .hp-tab[aria-selected="true"] { color: var(--app-ink); border-bottom-color: var(--app-accent); font-weight: 600; }
@@ -156,9 +171,6 @@
 
 /* ---- Landing: sections (numbered Section cards) ------------------------------------ */
 .hp-section h3 { font-size: 1.5rem; letter-spacing: -0.02em; font-weight: 600; margin: 0 0 8px; }
-.hp-cta { padding: 40px 28px; text-align: center; margin-bottom: 24px; }
-.hp-cta h2 { font-size: 1.5rem; letter-spacing: -0.02em; font-weight: 600; margin: 0 0 8px; }
-.hp-cta .hp-lead { margin-left: auto; margin-right: auto; }
 .hp-lead { color: var(--app-muted); max-width: 60ch; margin: 0 0 28px; }
 
 .hp-steps { display: grid; gap: 16px; max-width: 620px; }
@@ -171,6 +183,7 @@
 .hp-rows span { color: var(--app-muted); }
 .hp-code { font-size: 0.85rem; }
 .hp-code a { color: var(--app-accent); text-decoration: underline; text-underline-offset: 3px; }
+:root[data-theme="lapis"] .hp-code a { color: var(--app-ink); } /* the accent falls below 4.5:1 on these cards */
 
 .hp-split { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: center; }
 .hp-split .hp-lead { margin-bottom: 0; }
@@ -179,8 +192,7 @@
 .hp-record div:last-child { border-bottom: 0; }
 .hp-record dt { color: var(--app-muted); }
 
-.hp-cta .hp-lead { margin-bottom: 24px; }
-.hp-foot { padding: 16px 0 40px; font-size: 0.85rem; }
+.hp-foot { padding: 16px 0 40px; font-size: 0.85rem; color: var(--app-muted-page); }
 
 @media (prefers-reduced-motion: reduce) { .app-root * { transition-duration: 0.001ms !important; } }
 @media (max-width: 860px) {

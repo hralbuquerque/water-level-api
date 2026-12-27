@@ -12,6 +12,7 @@ const NOAA_API_URL = 'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter'
 
 export const UNITS = 'english';
 const DAY_MS = 24 * 60 * 60 * 1000;
+const NOAA_TIMEOUT_MS = 60_000; // per request
 // Observed products say "No data was found"; predictions say "No Predictions data was found"
 const NO_DATA = /no (predictions )?data was found/i;
 
@@ -139,7 +140,9 @@ async function callNoaa(stationId, datum, params) {
     application: 'rhodex-water-level-api',
   });
 
-  const response = await fetch(`${NOAA_API_URL}?${query.toString()}`);
+  const response = await fetch(`${NOAA_API_URL}?${query.toString()}`, {
+    signal: AbortSignal.timeout(NOAA_TIMEOUT_MS), // a hung request would otherwise stall the poller for minutes
+  });
 
   // NOAA can return an error as a non-2xx status or as a 200 with an `error` field.
   // The body may not be JSON at all (e.g. an HTML gateway page), so never let parsing throw.
@@ -202,14 +205,7 @@ export async function fetchReadings(stationId, startDate, endDate, resolution = 
     defaultQuality: QUALITY_DEFAULTS[resolution],
   };
   const readings = [];
-  const chunks = splitDateRange(startDate, endDate, config.chunkDays);
-  // Chunks are whole days; put the requested times back on the first and last.
-  // Daily data has one value per day, so times don't apply to it.
-  if (resolution !== 'daily') {
-    if (timePart(startDate)) chunks[0][0] = startDate;
-    if (timePart(endDate)) chunks.at(-1)[1] = endDate;
-  }
-  for (const [chunkStart, chunkEnd] of chunks) {
+  for (const [chunkStart, chunkEnd] of chunkRange(startDate, endDate, resolution)) {
     if (resolution === 'daily') {
       readings.push(...(await fetchDailyChunk(stationId, chunkStart, chunkEnd, config, meta)));
       continue;
@@ -221,6 +217,119 @@ export async function fetchReadings(stationId, startDate, endDate, resolution = 
     throw new Error(`NOAA API error: No data was found for station ${stationId} between ${startDate} and ${endDate}`);
   }
   return readings;
+}
+
+/** The NOAA requests a range needs: whole-day chunks, with the requested times put back on the first and last. */
+function chunkRange(startDate, endDate, resolution) {
+  const chunks = splitDateRange(startDate, endDate, RESOLUTIONS[resolution].chunkDays);
+  // Daily data has one value per day, so times don't apply to it
+  if (resolution !== 'daily') {
+    if (timePart(startDate)) chunks[0][0] = startDate;
+    if (timePart(endDate)) chunks.at(-1)[1] = endDate;
+  }
+  return chunks;
+}
+
+/** Like Promise.all(items.map(fn)), with at most `limit` running at once. Stops starting new ones after a failure. */
+async function mapWithLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (next < items.length && !failed) {
+      const i = next++;
+      try {
+        results[i] = await fn(items[i]);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/** The longest range fetchPeak covers: a 5-year bond. */
+export const PEAK_MAX_DAYS = 1830;
+// Requests at once for one peak: enough for 3 years to finish within the deals repo monitor's 10 s timeout
+const PEAK_CONCURRENCY = 6;
+// Shared by every caller, so many peaks at once can't exhaust memory or flood NOAA,
+// which answered 403 to a burst of 600 requests (ten 5-year peaks)
+const PEAK_TOTAL_CONCURRENCY = 12;
+const MAX_ACTIVE_PEAKS = 4; // a bond has up to 3 gauges
+const inPeakSlot = createLimiter(PEAK_TOTAL_CONCURRENCY);
+let activePeaks = 0;
+
+/** Returns run(fn), which calls fn once fewer than `limit` others are running. */
+function createLimiter(limit) {
+  let running = 0;
+  const waiting = [];
+  return async (fn) => {
+    if (running >= limit) await new Promise((resolve) => waiting.push(resolve)); // the finishing call hands over its slot
+    else running++;
+    try {
+      return await fn();
+    } finally {
+      if (waiting.length) waiting.shift()();
+      else running--;
+    }
+  };
+}
+
+/**
+ * The highest 6-minute reading over a range, which is what a bond settles on.
+ * NOAA having nothing for the whole range (an outage) gives `peak: null`. Any
+ * failed request rejects instead: a peak from part of the data could be too low.
+ * Each chunk is cut down to its peak and gaps as it arrives, since 5 years is
+ * about 440k readings. Rejects with `code: 'BUSY'` when too many peaks are running.
+ *
+ * @returns {Promise<{ peak: Object|null, coverage: Object }>} `peak` is a reading (the
+ *   earliest, if several tie); see findGaps for `coverage`
+ */
+export async function fetchPeak(stationId, startDate, endDate, requestedDatum) {
+  const datum = datumFor(stationId, requestedDatum);
+  if (activePeaks >= MAX_ACTIVE_PEAKS) {
+    throw Object.assign(new Error('too many peak requests are running; try again shortly'), { code: 'BUSY' });
+  }
+  activePeaks++;
+  try {
+    const parts = await mapWithLimit(chunkRange(startDate, endDate, '6min'), PEAK_CONCURRENCY, ([from, to]) =>
+      inPeakSlot(async () => {
+        const data = await fetchChunk(stationId, datum, from, to, RESOLUTIONS['6min']);
+        const readings = data === null ? [] : parseReadings(data, { station: String(stationId), datum, units: UNITS });
+        return { peak: highest(readings), coverage: findGaps(readings, from, to, '6min') };
+      })
+    );
+    return { peak: highest(parts.map((p) => p.peak).filter(Boolean)), coverage: joinCoverage(parts.map((p) => p.coverage), STEP_MS['6min']) };
+  } finally {
+    activePeaks--;
+  }
+}
+
+function highest(readings) {
+  let top = null;
+  for (const r of readings) if (r.v !== null && (top === null || r.v > top.v)) top = r;
+  return top;
+}
+
+/** Combine findGaps results for back-to-back ranges, joining a gap that runs across a boundary. */
+function joinCoverage(parts, step) {
+  const total = { expected: 0, missing: 0, gaps: [] };
+  for (const { expected, missing, gaps } of parts) {
+    total.expected += expected;
+    total.missing += missing;
+    for (const gap of gaps) {
+      const last = total.gaps.at(-1);
+      if (last && Date.parse(gap.start) - Date.parse(last.end) === step) {
+        last.end = gap.end;
+        last.missing += gap.missing;
+      } else {
+        total.gaps.push({ ...gap });
+      }
+    }
+  }
+  return total;
 }
 
 // Spacing of readings at each resolution (daily is handled by date)
@@ -527,7 +636,7 @@ export function getDateRangeError(from, to, resolution = '6min') {
  */
 export function getDateFormatError(from, to) {
   if (!from || !to) return 'start and end are required';
-  if (!DATE_TIME.test(from) || !DATE_TIME.test(to)) return 'dates must be YYYY-MM-DD or YYYY-MM-DDTHH:mm (UTC)';
+  if (!DATE_TIME.test(from) || !DATE_TIME.test(to)) return 'dates must be YYYY-MM-DD, YYYY-MM-DDTHH:mm or a full UTC timestamp like 2012-10-29T14:30:00Z';
 
   for (const d of [from, to]) {
     const date = parseIsoDate(d);

@@ -168,11 +168,10 @@
 .hx-key { display: inline-block; width: 14px; height: 3px; flex: none; }
 .hx-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 8px; font-size: 0.85rem; color: var(--app-muted); }
 .hx-legend li { display: inline-flex; align-items: center; gap: 8px; }
-/* Line-style keys (observed / predicted / preliminary), drawn in ink so they read as style, not identity */
+/* Line-style keys (observed / predicted), drawn in ink so they read as style, not identity */
 .hx-legend-styles { padding-left: 18px; border-left: 1px solid var(--app-line); }
 .hx-key-style { display: inline-block; width: 22px; height: 0; flex: none; border-top: 2px solid var(--app-ink); }
 .hx-key-style.is-pred { border-top: 3px dotted var(--app-muted); }
-.hx-key-style.is-prelim { border-top-style: dashed; }
 .hx-key-style.is-hit { border-top-width: 6px; opacity: 0.3; }
 
 /* ---- Chart ----
@@ -204,8 +203,6 @@
 /* Predicted (astronomical) tide: dotted and lighter, so it reads as a reference under the
    observed line and isn't mistaken for the dashed trigger line */
 .hx-line-pred { fill: none; stroke-width: 1.75; stroke-dasharray: 0.5 4; stroke-linecap: round; opacity: 0.75; }
-/* Preliminary stretches of a gauge that also has verified readings */
-.hx-line-prelim { stroke-dasharray: 5 4; stroke-linecap: butt; }
 /* Residual lines are thinner: three gauges overlap more here than on the level plot */
 .hx-line-res { stroke-width: 1.5; }
 /* At or above the trigger: a wide translucent halo under the observed line */

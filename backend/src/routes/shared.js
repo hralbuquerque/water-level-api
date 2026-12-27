@@ -30,3 +30,22 @@ export function parseDatumQuery(query, stations) {
   const all = stations.map(datumOf);
   return { requested, datumOf, shared: all.every((d) => d === all[0]) ? all[0] ?? null : null };
 }
+
+const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::([0-5]\d(?:\.\d+)?))?(?:Z|[+ ]00:00)?$/; // an unescaped "+" arrives as a space
+
+/**
+ * `start` and `end` with full UTC timestamps (seconds, `Z` or `+00:00`) cut to the
+ * minutes NOAA works in. A start rounds up and an end rounds down, so the range
+ * never takes in a reading from outside the one asked for. Anything else is left
+ * as it is, for getDateFormatError to accept or reject.
+ */
+export function parseBounds({ start, end }) {
+  const toMinute = (value, roundUp) => {
+    const [, minute, seconds] = TIMESTAMP.exec(value) ?? [];
+    if (!minute) return value;
+    const ms = Date.parse(`${minute}:00Z`);
+    const isReal = !Number.isNaN(ms) && new Date(ms).toISOString().startsWith(minute); // not Feb 30
+    return roundUp && isReal && Number(seconds) > 0 ? new Date(ms + 60_000).toISOString().slice(0, 16) : minute;
+  };
+  return { start: toMinute(start, true), end: toMinute(end, false) };
+}
