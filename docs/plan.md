@@ -42,16 +42,16 @@ Checked against the running API on Dec 26, 2026.
 | # | Deals repo expects | This API today | Fix |
 |---|---|---|---|
 | 1 | Levels in feet above **MLLW** | Serves MSL (default) and NAVD88 only; `datum=MLLW` returns 400 | **Decided:** MSL or NAVD88, as served here. The deals repo restates its thresholds (below) |
-| 2 | One call from the bond's start to now | 6-minute requests are capped at 366 days, so a multi-year bond gets a 400 | Peak endpoint (below) |
-| 3 | Peak via a new `max(readings[].v)` aggregate | Returns every reading | Peak endpoint |
-| 4 | `start` and `end` filled from timestamps | Accepts only `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`; seconds or `Z` return 400 | Accept full ISO UTC timestamps |
-| 5 | An outage rule per leg | A window with no data returns 502, the same as a NOAA failure | Return an explicit "no data" result |
+| 2 | One call from the bond's start to now | 6-minute requests are capped at 366 days, so a multi-year bond gets a 400 | **Done Dec 27:** the peak endpoint covers 5 years |
+| 3 | Peak via a new `max(readings[].v)` aggregate | Returns every reading | **Done Dec 27:** `value_path` is `peak.v` |
+| 4 | `start` and `end` filled from timestamps | Accepts only `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`; seconds or `Z` return 400 | **Done Dec 27:** full UTC timestamps accepted |
+| 5 | An outage rule per leg | A window with no data returns 502, the same as a NOAA failure | **Done Dec 27** on the peak endpoint: `peak: null` |
 | 6 | Calls through one proxy | 60 requests a minute per client IP, shared by everyone behind it | Raise the limit for the proxy, or use a key |
 | 7 | A reachable API | Localhost only | Hosting |
 
 In the deals repo, the monitor also needs changes before it can call us: it requires a named secret (the NOAA spec has `auth: null`), doesn't fill in `{stationId}`, `{active_start}` or `{now}`, and reads `max_report_age` in days where the NOAA spec uses 3600 seconds.
 
-**Peak endpoint (proposed):** `GET /stations/:id/peak?start=&end=&datum=` returns the highest 6-minute reading over any length of bond: value, time, datum, preliminary or verified, coverage (missing readings and gaps) and `retrievedAt`. An optional "as of" time would answer from our stored record.
+**Peak endpoint (built Dec 27, 2026, except "as of"):** `GET /stations/:id/peak?start=&end=&datum=` returns the highest 6-minute reading over a bond of up to 5 years: value, time, datum, preliminary or verified, coverage (missing readings and gaps) and `retrievedAt`. An optional "as of" time would answer from our stored record.
 
 ### The datum decides whether the bond pays
 

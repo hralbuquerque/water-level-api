@@ -37,6 +37,7 @@ When deploying the backend, set these in `backend/.env`:
 | `GET /stations/:stationId/latest` | Most recent reading from one gauge |
 | `GET /locations/:location/predictions` | NOAA tide predictions for every gauge in a location |
 | `GET /stations/:stationId/predictions` | NOAA tide predictions for one gauge |
+| `GET /stations/:id/peak` | One gauge's highest 6-minute reading over a period |
 | `GET /health` | `{ status: "ok" }` |
 
 `/historical` takes:
@@ -55,6 +56,14 @@ curl "http://localhost:3000/locations/nyc/historical?start=2012-10-28&end=2012-1
 curl "http://localhost:3000/stations/8518750/historical?start=2012-10-29T20:00&end=2012-10-30T04:00"
 curl "http://localhost:3000/stations/8518750/historical?start=earliest&end=2026-01-01&resolution=auto"
 ```
+
+`/peak` takes `start` and `end` (up to 1,830 days, about 5 years) and `datum`. It returns `peak`, a reading like the ones below, and `coverage`. `peak` is `null` when NOAA has no data for the whole period, which means unknown, not "level not reached". If any part of the period can't be fetched the call returns `502`, so a peak never comes from partly loaded data.
+
+```bash
+curl "http://localhost:3000/stations/8518750/peak?start=2012-10-28T00:00:00Z&end=2012-10-31T23:59:59Z"
+```
+
+`start` and `end` can also be full UTC timestamps (`2012-10-29T14:30:00Z`) on every endpoint that takes them. A start with seconds rounds up to the next minute, and an end rounds down.
 
 Each reading looks like `{ "t": "2012-10-30T01:24:00.000Z", "v": 14.055, "s": 0.046, "f": "0,0,0,0", "q": "v" }`:
 - `t` is the UTC time.

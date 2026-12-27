@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { PREDICTION_INTERVALS, countDays, fetchPredictions, getDateFormatError, predictionsError } from '../noaa.js';
 import { STATIONS, getStationsForLocation, unsupportedStationError } from '../stations.js';
-import { meta, parseDatumQuery } from './shared.js';
+import { meta, parseBounds, parseDatumQuery } from './shared.js';
 
 const router = Router();
 
@@ -18,7 +18,8 @@ const INTERVAL_NAMES = Object.keys(PREDICTION_INTERVALS).join(', ');
  * @returns {{ error: string } | { start: string, end: string, interval: string }}
  */
 function parsePredictionQuery(query) {
-  const { start, end, interval = '6min' } = query;
+  const { interval = '6min' } = query;
+  const { start, end } = parseBounds(query);
   const formatError = getDateFormatError(start, end);
   if (formatError) return { error: formatError };
   if (!Object.hasOwn(PREDICTION_INTERVALS, interval)) {

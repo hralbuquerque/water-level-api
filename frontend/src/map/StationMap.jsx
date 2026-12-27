@@ -101,6 +101,7 @@ export default function StationMap({ stations, visibleIds, ringedIds, selectedId
                   e.stopPropagation();
                   onSelect(s.id);
                 }}
+              
                 onMouseEnter={() => setHoveredId(s.id)}
                 onMouseLeave={() => setHoveredId((id) => (id === s.id ? null : id))}
                 onFocus={() => setHoveredId(s.id)}

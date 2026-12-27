@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { EARLIEST, fetchReadings, findGaps, getDateRangeError, pickResolution, probeStartFor, RESOLUTIONS } from '../noaa.js';
 import { STATIONS, getStationsForLocation, unsupportedStationError } from '../stations.js';
-import { meta, parseDatumQuery } from './shared.js';
+import { meta, parseBounds, parseDatumQuery } from './shared.js';
 
 const router = Router();
 
@@ -17,11 +17,12 @@ const RESOLUTION_NAMES = ['auto', ...Object.keys(RESOLUTIONS)].join(', ');
  *   search start from its `established` date (see probeStartFor). With `auto` this
  *   always means daily data, since a full record is years to decades long.
  *
- * @returns {{ error: string } | { end: string, resolution: string, starts: string[], earliest: boolean }}
+ * @returns {{ error: string } | { start: string, end: string, resolution: string, starts: string[], earliest: boolean }}
  *   `starts[i]` is where to begin fetching for `stations[i]`
  */
 function parseRangeQuery(query, stations) {
-  const { start, end, resolution: requested = '6min' } = query;
+  const { resolution: requested = '6min' } = query;
+  const { start, end } = parseBounds(query);
   const earliest = start === EARLIEST;
 
   // Never search past `end`: a station established after it then simply has no data
@@ -43,7 +44,7 @@ function parseRangeQuery(query, stations) {
     return { error: earliest ? `${spanError}. A full record needs resolution=daily or auto.` : spanError };
   }
 
-  return { end, resolution, starts, earliest };
+  return { start, end, resolution, starts, earliest };
 }
 
 /**
@@ -51,8 +52,8 @@ function parseRangeQuery(query, stations) {
  * `earliest` it's the date of the oldest reading actually found, so clients can
  * label and scale to the real record rather than the search window.
  */
-function reportedStart(range, query, readingLists) {
-  if (!range.earliest) return query.start;
+function reportedStart(range, readingLists) {
+  if (!range.earliest) return range.start;
   const firstDates = readingLists.filter((r) => r?.length).map((r) => r[0].t.slice(0, 10));
   return firstDates.length ? firstDates.reduce((a, b) => (a < b ? a : b)) : range.starts.reduce((a, b) => (a < b ? a : b));
 }
@@ -94,7 +95,7 @@ router.get('/locations/:loc/historical', async (req, res) => {
       : { error: outcome.reason.message }),
   }));
 
-  const start = reportedStart(range, req.query, results.map((r) => r.readings));
+  const start = reportedStart(range, results.map((r) => r.readings));
   res.json({ location: req.params.loc, start, end, ...meta(resolution, datum.shared), stations: results });
 });
 
@@ -120,7 +121,7 @@ router.get('/stations/:id/historical', async (req, res) => {
 
   try {
     const readings = await fetchReadings(station.id, starts[0], end, resolution, datum.requested);
-    const start = reportedStart(range, req.query, [readings]);
+    const start = reportedStart(range, [readings]);
     res.json({ station: station.id, name: station.name, start, end, ...meta(resolution, datum.shared), coverage: coverageOf(readings, range, 0), readings });
   } catch (err) {
     res.status(502).json({ error: err.message });
