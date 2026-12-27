@@ -24,7 +24,9 @@ const lapis = {
 
   // Ink (headings/body) on the light gradient background.
   'text-dark': '#1E2A47',
-  'text-dark-muted': 'rgba(30, 42, 71, 0.68)',
+  // For text on cards: 0.8 keeps 4.5:1 on a card over the gradient's darkest stop.
+  // Text directly on the gradient needs full ink there (--app-muted-page in global.css).
+  'text-dark-muted': 'rgba(30, 42, 71, 0.8)',
 
   // White text used on navy surfaces (primary button, library card footers).
   'text-white': '#FFFFFF',

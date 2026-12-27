@@ -4,12 +4,12 @@
  * Routes
  *   #/historical?...  -> ReadingsPage (search and chart NOAA readings via our API)
  *   #/map?...         -> MapPage (every station on a map, linking to its readings)
- *   anything else     -> Home (marketing page with a live NOAA gauge panel)
+ *   anything else     -> Home (landing page with a live gauge panel)
  *
  * Hash routing keeps this a static site (no server rewrites, no router library),
  * and lets the landing page keep its plain "#how" style section links.
  */
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import "./global.css";
 import ReadingsPage from "./historical/ReadingsPage.jsx";
 import ReadingsChart from "./historical/ReadingsChart.jsx";
@@ -18,7 +18,9 @@ const MapPage = lazy(() => import("./map/MapPage.jsx"));
 import { ActionButton, Surface, Tag } from "./theme/Primitives.jsx";
 import ThemeSwitcher from "./theme/ThemeSwitcher.jsx";
 import Section from "./components/Section.jsx";
-import { API_BASE } from "./api.js";
+import { API_BASE, fetchHistorical } from "./api.js";
+import { formatDateTime, formatDuration } from "./historical/time.js";
+import { noaaStationUrl } from "./map/stations.js";
 
 // Gauges shown as tabs in the landing page's live panel, in tab order. Each keeps the
 // chart color it has on the readings page, which follows the nyc location's gauge order.
@@ -31,7 +33,7 @@ const STATIONS = [
 
 const SIX_MIN_MS = 6 * 60 * 1000;
 
-// TODO: a real contact link. Until there is one, the "Contact us" buttons are hidden
+// TODO: a real contact link. Until there is one, the hero's "Contact us" button is hidden
 // rather than pointing at a placeholder address.
 const CONTACT_HREF = null;
 
@@ -54,72 +56,148 @@ const HOW = [
   { title: "Settle on the record", body: "Every reading keeps its gauge, UTC time, datum and preliminary or verified status, so a settlement can show exactly what it rested on." },
 ];
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REFRESH_MS = SIX_MIN_MS; // gauges send a new batch about every 6 minutes
+// Readings normally reach us 5-10 minutes old, so past this the gauge has probably stopped reporting
+const STALE_MS = 30 * 60 * 1000;
+const TIMEOUT_MS = 20 * 1000;
+
 /**
- * Fetch the last 24 hours of 6-minute readings for one gauge, straight from NOAA.
- * (The landing panel predates the backend, so it calls NOAA directly; the
- * historical page goes through our API instead.)
+ * The last 24 hours of 6-minute readings for one gauge, through our API, refreshed
+ * while the page is visible. A failed refresh keeps the readings already on screen
+ * and sets `refreshFailed`. Results are tagged with their gauge, so switching never
+ * shows one gauge's readings under another's name.
  *
- * Refetches when `stationId` changes and aborts the previous request, so a quick
- * tab switch can't let an older response overwrite a newer one.
- *
- * @returns {{ status: "loading"|"ok"|"error", rows: Array<{t, v, q}>, message?: string }}
+ * @returns {{ status: "loading"|"ok"|"error", readings?: Array, coverage?: Object, domain?: [number, number],
+ *   noData?: boolean, refreshFailed?: boolean, retrying?: boolean, retry: () => void }}
  */
 function useGauge(stationId, datum) {
-  const [state, setState] = useState({ status: "loading", rows: [] });
+  const [state, setState] = useState({ status: "loading" });
+  const [attempt, setAttempt] = useState(0); // bumped by "Try again"
+
   useEffect(() => {
     const ctl = new AbortController();
-    setState({ status: "loading", rows: [] });
-    const url =
-      "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter" +
-      `?product=water_level&range=24&station=${stationId}&datum=${datum}` +
-      "&units=english&time_zone=gmt&format=json&application=rhodex";
-    fetch(url, { signal: ctl.signal })
-      .then((r) => r.json())
-      .then((j) => {
-        // NOAA reports problems as a 200 with an `error` object, not an HTTP error
-        if (!j.data?.length) throw new Error(j.error?.message || "No data");
-        const rows = j.data
-          .filter((d) => d.v !== "") // skip readings NOAA has no value for
-          .map((d) => ({ t: d.t, v: parseFloat(d.v), q: d.q }));
-        setState({ status: "ok", rows });
-      })
-      // An abort just means the user switched gauges; it is not an error to show
-      .catch((e) => e.name !== "AbortError" && setState({ status: "error", rows: [], message: e.message }));
-    return () => ctl.abort();
-  }, [stationId, datum]);
-  return state;
+    let fetchedAt = 0;
+    const load = () => {
+      fetchedAt = Date.now();
+      const minute = (ms) => new Date(ms).toISOString().slice(0, 16);
+      const [start, end] = [minute(fetchedAt - DAY_MS), minute(fetchedAt)];
+      const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(TIMEOUT_MS)]);
+      fetchHistorical({ type: "station", id: stationId }, { start, end, resolution: "6min", datum }, { signal })
+        .then((d) => {
+          if (!d.readings.some((r) => r.v !== null)) throw new Error("No data was found");
+          setState({
+            stationId, status: "ok", readings: d.readings, coverage: d.coverage,
+            domain: [Date.parse(`${start}:00Z`), Date.parse(`${end}:00Z`)],
+          });
+        })
+        .catch((e) => {
+          if (ctl.signal.aborted) return; // switched gauge or left the page
+          setState((s) =>
+            s.stationId === stationId && s.status === "ok"
+              ? { ...s, refreshFailed: true }
+              : { stationId, status: "error", noData: /no data was found/i.test(e.message) });
+        });
+    };
+    // Hidden tabs don't refresh; coming back to one that is out of date does
+    const refresh = () => {
+      if (!document.hidden && Date.now() - fetchedAt >= REFRESH_MS) load();
+    };
+    load();
+    const timer = setInterval(refresh, 30 * 1000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      ctl.abort();
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [stationId, datum, attempt]);
+
+  const retry = () => {
+    setState((s) => ({ ...s, retrying: true }));
+    setAttempt((n) => n + 1);
+  };
+  return { ...(state.stationId === stationId ? state : { status: "loading" }), retry };
+}
+
+/** The current time, updated every 30 seconds, for "x min ago". */
+function useNow() {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30 * 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
 }
 
 /**
- * Landing-page demo: the latest reading for a NYC gauge, a 24-hour sparkline,
+ * How many of the expected readings arrived. The newest one or two are normally still
+ * on their way, so they only count as missing once the gauge is stale.
+ */
+function receivedCount({ expected, missing, gaps }, latest, stale) {
+  const last = gaps[gaps.length - 1];
+  const pending = !stale && last && Date.parse(last.start) > Date.parse(latest.t) ? last.missing : 0;
+  return { received: expected - missing, expected: expected - pending };
+}
+
+/**
+ * Landing-page demo: the latest reading for a NYC gauge, its last 24 hours,
  * and a draggable example trigger level showing how far the water is from it.
  */
 function GaugePanel() {
   const [stationId, setStationId] = useState(STATIONS[0].id);
   const [trigger, setTrigger] = useState(4); // ft above MSL: an arbitrary example to drag, not taken from any deal
   const station = STATIONS.find((s) => s.id === stationId);
-  const { status, rows, message } = useGauge(stationId, station.datum);
+  const { status, readings, coverage, domain, noData, refreshFailed, retrying, retry } = useGauge(stationId, station.datum);
 
-  // The rows as one series for the shared chart (same component as the readings page).
-  // NOAA's GMT times ("2026-11-11 21:00") become ISO UTC strings ending in Z.
-  const chart = useMemo(() => {
-    if (!rows.length) return null;
-    const readings = rows.map((r) => ({ ...r, t: `${r.t.replace(" ", "T")}:00Z` }));
-    const times = readings.map((r) => Date.parse(r.t));
-    return {
-      series: [{ id: stationId, name: station.name, color: station.color, readings, times, values: readings.map((r) => r.v) }],
-      domain: [times[0], times[times.length - 1]],
-    };
-  }, [rows, stationId, station]);
+  // The readings as one series for the shared chart (same component as the readings page).
+  // Null values stay in, so the chart draws a gap where NOAA has nothing.
+  const series = useMemo(
+    () => readings && [{
+      id: stationId, name: station.name, color: station.color, readings,
+      times: readings.map((r) => Date.parse(r.t)), values: readings.map((r) => r.v),
+    }],
+    [readings, stationId, station],
+  );
+
+  const now = useNow();
+  const latest = readings?.findLast((r) => r.v !== null);
+  const age = latest ? Math.max(0, now - Date.parse(latest.t)) : 0;
+  const stale = age > STALE_MS;
+  const count = latest && receivedCount(coverage, latest, stale);
 
   // How far the latest reading is below the trigger: "hit" at or above it,
   // "near" within a foot. These classes color the trigger line and status text.
-  const latest = rows[rows.length - 1];
   const gap = latest ? trigger - latest.v : 0;
   const tone = !latest ? "" : gap <= 0 ? "hit" : gap < 1 ? "near" : "";
+  const result = gap <= 0
+    ? `${Math.abs(gap).toFixed(2)} ft above the example level.`
+    : `${gap.toFixed(2)} ft below the example level.`;
+
+  const problem = noData
+    ? `NOAA has no readings from ${station.name} in the last 24 hours. The gauge may be offline.`
+    : `We couldn't load readings for ${station.name}. Check your connection, then try again.`;
+  const staleNote = refreshFailed
+    ? "We couldn't refresh this reading, so it may be out of date."
+    : "This gauge has sent nothing newer. It may be offline, so the water level now is unknown.";
+
+  // One short announcement for screen readers, after the visitor pauses. It follows what
+  // they do (gauge, slider) and problems, not every background refresh.
+  const [announcement, setAnnouncement] = useState("");
+  const message = useRef("");
+  message.current = status === "loading"
+    ? `Loading ${station.name}.`
+    : status === "error"
+      ? problem
+      : `${station.name}: ${latest.v.toFixed(2)} feet above ${station.datum}. ${result}${stale ? ` ${staleNote}` : ""}`;
+  useEffect(() => {
+    const timer = setTimeout(() => setAnnouncement(message.current), 600);
+    return () => clearTimeout(timer);
+  }, [status, stationId, trigger, stale, retrying]);
 
   return (
-    <Surface className="hp-panel" aria-live="polite">
+    <Surface className={`hp-panel ${status === "loading" ? "is-loading" : ""}`}>
+      <p className="sr-only" role="status">{announcement}</p>
       <div className="hp-tabs" role="tablist" aria-label="Gauge">
         {STATIONS.map((s) => (
           <button
@@ -134,14 +212,21 @@ function GaugePanel() {
         ))}
       </div>
 
-      {status === "loading" && <p className="app-muted">Loading the last 24 hours from NOAA...</p>}
+      {status === "loading" && <p className="app-muted">Loading the last 24 hours of readings...</p>}
       {status === "error" && (
-        <p className="app-muted">
-          NOAA didn't return data for this gauge ({message}). Check your connection and pick the gauge again.
-        </p>
+        <div className="hp-problem">
+          <p>{problem}</p>
+          <div className="hp-actions">
+            {/* Stays focusable while retrying, so keyboard users keep their place */}
+            <ActionButton tone="primary" aria-disabled={retrying || undefined} onClick={() => !retrying && retry()}>
+              {retrying ? "Trying again..." : "Try again"}
+            </ActionButton>
+            <a className="hp-link" href={noaaStationUrl(stationId)} target="_blank" rel="noreferrer">See this gauge on NOAA's site</a>
+          </div>
+        </div>
       )}
 
-      {latest && chart && (
+      {status === "ok" && (
         <>
           <div className="hp-reading">
             <span className="app-num hp-big">{latest.v.toFixed(2)}</span>
@@ -157,12 +242,18 @@ function GaugePanel() {
               {latest.q === "v" ? "Verified" : "Preliminary"}
             </Tag>
           </div>
-          <p className="app-muted app-num" style={{ fontSize: "0.8rem" }}>{latest.t} UTC · station {stationId}</p>
+          <p className="app-muted app-num hp-when">
+            <strong>{formatDuration(age)} ago</strong> · {formatDateTime(latest.t)} · station {stationId}
+          </p>
+          <p className="app-muted app-num hp-when">
+            {count.received} of {count.expected} readings received in the last 24 hours
+          </p>
+          {stale && <p className="hp-stale"><strong>Not current.</strong> {staleNote}</p>}
 
           <div className="hp-chart">
             <ReadingsChart
-              series={chart.series}
-              domain={chart.domain}
+              series={series}
+              domain={domain}
               trigger={trigger}
               stepMs={SIX_MIN_MS}
               valueLabel="Water level, last 24 hours"
@@ -182,9 +273,7 @@ function GaugePanel() {
             <span className="app-num">{trigger.toFixed(1)} ft {station.datum}</span>
           </label>
           <p className={`hp-status ${tone}`}>
-            {gap <= 0
-              ? `${Math.abs(gap).toFixed(2)} ft above the example level.`
-              : `${gap.toFixed(2)} ft below the example level.`}{" "}
+            {stale && "Last reading: "}{result}{" "}
             <span className="app-muted">An example level to drag, not a real deal's trigger.</span>
           </p>
         </>
@@ -234,8 +323,10 @@ function SiteHeader({ route }) {
 
 export default function App() {
   const route = useRoute();
-  // Start each page at the top, like a normal page load
+  // Start each page at the top, like a normal page load, unless the link names a
+  // section ("#how"): Home scrolls to that itself
   useEffect(() => {
+    if (/^#[^/]/.test(window.location.hash)) return;
     window.scrollTo(0, 0);
   }, [route]);
 
@@ -324,11 +415,6 @@ function Home() {
           </dl>
         </Section>
 
-        <Surface as="section" className="hp-section hp-cta">
-          <h2>Build on the water-level API</h2>
-          <p className="hp-lead">Tell us the coastline and the sponsor. We'll tell you which gauges can carry the deal.</p>
-          {CONTACT_HREF && <ActionButton as="a" href={CONTACT_HREF} tone="primary" size="px-5 py-3 text-xs">Contact us</ActionButton>}
-        </Surface>
       </main>
 
       <footer className="hp-foot app-muted">

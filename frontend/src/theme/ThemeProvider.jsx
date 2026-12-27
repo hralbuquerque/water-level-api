@@ -7,6 +7,10 @@ const ThemeContext = createContext(null)
 function applyTheme(themeId) {
   const theme = themes[themeId] ?? themes[DEFAULT_THEME]
   const root = document.documentElement
+  // Themes don't all define the same tokens: clear the last theme's, or its extras linger
+  for (const { tokens } of Object.values(themes)) {
+    for (const key of Object.keys(tokens)) if (!(key in theme.tokens)) root.style.removeProperty(`--rhodex-${key}`)
+  }
   for (const [key, value] of Object.entries(theme.tokens)) {
     root.style.setProperty(`--rhodex-${key}`, value)
   }
