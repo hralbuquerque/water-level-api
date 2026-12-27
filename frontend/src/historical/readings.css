@@ -48,7 +48,8 @@
 .hx-input[readonly] { cursor: pointer; color: var(--app-muted); }
 
 /* Preset chips: square tags under Lapis, pills under Ghost (like the theme's Tag) */
-.hx-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.hx-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.hx-presets { margin-bottom: 10px; }
 .hx-chip {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 11px;

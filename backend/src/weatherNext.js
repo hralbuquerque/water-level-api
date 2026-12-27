@@ -26,7 +26,7 @@
 
 import { BigQuery } from '@google-cloud/bigquery';
 
-export const SOURCE = 'Google DeepMind WeatherNext 3 (0.1°, ensemble percentiles)';
+const SOURCE = 'Google DeepMind WeatherNext 3 (0.1°, ensemble percentiles)';
 export const TERMS = 'experimental: WeatherNext real-time data is under experimental terms of use';
 
 const TABLE_NAME = 'weathernext_3_0_0_0p1deg';
@@ -35,7 +35,7 @@ const CELL_RADIUS_M = 8000;
 // Forecast runs are looked for this far back. Keeps the "latest run" query small,
 // since the table is partitioned on init_time.
 const INIT_LOOKBACK_HOURS = 36;
-export const MAX_HOURS = 240;
+const MAX_HOURS = 240;
 // The table stores precipitation in metres (ERA5 convention); we serve inches, like NOAA's english units.
 const M_TO_IN = 39.3700787;
 const GB = 1e9;
@@ -50,8 +50,6 @@ export class CostCapError extends Error {
       `${(capBytes / GB).toFixed(1)} GB cap (WN_MAX_GB). Not run, nothing billed.`
     );
     this.name = 'CostCapError';
-    this.bytes = bytes;
-    this.capBytes = capBytes;
   }
 }
 
@@ -80,13 +78,9 @@ async function estimate(client, query, params) {
   return Number(job.metadata.statistics.totalBytesProcessed);
 }
 
-/**
- * Dry-run, check against the cap, then run with BigQuery's own billing cap.
- * With `dryRun`, returns { bytes } and runs nothing.
- */
-async function guardedQuery(client, cfg, label, query, params, dryRun) {
+/** Estimate, check against the cap, then run with BigQuery's own billing cap. Returns the rows. */
+async function guardedQuery(client, cfg, label, query, params) {
   const bytes = await estimate(client, query, params);
-  if (dryRun) return { bytes };
   if (bytes > cfg.capBytes) throw new CostCapError(label, bytes, cfg.capBytes);
   const [rows] = await client.query({
     query,
@@ -94,7 +88,7 @@ async function guardedQuery(client, cfg, label, query, params, dryRun) {
     location: 'US',
     maximumBytesBilled: String(cfg.capBytes),
   });
-  return { bytes, rows };
+  return rows;
 }
 
 const latestInitSql = (table) => `
@@ -133,15 +127,15 @@ const precipSql = (table) => `
 const isoOf = (ts) => new Date(ts?.value ?? ts).toISOString();
 const inches = (m) => (m === null || m === undefined ? null : Math.round(m * M_TO_IN * 1000) / 1000);
 
-async function latestInit(client, cfg, dryRun) {
-  if (!dryRun && cache.init && Date.now() - cache.initAt < INIT_TTL_MS) return { init: cache.init, bytes: 0 };
-  const res = await guardedQuery(client, cfg, 'latest-run', latestInitSql(cfg.table), {}, dryRun);
-  if (dryRun) return { init: null, bytes: res.bytes };
-  const init = res.rows[0]?.init ? isoOf(res.rows[0].init) : null;
+/** When the newest forecast run started (ISO string). */
+async function latestInit(client, cfg) {
+  if (cache.init && Date.now() - cache.initAt < INIT_TTL_MS) return cache.init;
+  const rows = await guardedQuery(client, cfg, 'latest-run', latestInitSql(cfg.table), {});
+  const init = rows[0]?.init ? isoOf(rows[0].init) : null;
   if (!init) throw new Error(`no WeatherNext forecast run in the last ${INIT_LOOKBACK_HOURS} hours`);
   cache.init = init;
   cache.initAt = Date.now();
-  return { init, bytes: res.bytes };
+  return init;
 }
 
 /**
@@ -173,28 +167,30 @@ export async function fetchPrecipitation(points, { hours = 24, dryRun = false, c
   const cfg = config(env);
   const bq = client ?? clientFor(cfg.project);
 
-  const run = await latestInit(bq, cfg, dryRun);
-  // A dry run needs some run time to plan against; any recent one gives the same estimate.
-  const init = run.init ?? new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 10) + 'T00:00:00Z';
-  const params = {
+  const paramsFor = (init) => ({
     ids: list.map((p) => p.id),
     lats: list.map((p) => p.lat),
     lngs: list.map((p) => p.lng),
     init: new Date(init),
     hours,
-  };
+  });
 
-  const key = JSON.stringify([init, hours, list]);
-  if (!dryRun && cache.forecasts.has(key)) return cache.forecasts.get(key);
-
-  const res = await guardedQuery(bq, cfg, 'precipitation', precipSql(cfg.table), params, dryRun);
   if (dryRun) {
-    return { dryRun: true, estimatedGb: { latestRun: run.bytes / GB, precipitation: res.bytes / GB }, capGb: cfg.capBytes / GB };
+    // The estimate needs some run time to plan against; any recent one gives the same answer
+    const yesterday = `${new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 10)}T00:00:00Z`;
+    const latestRun = await estimate(bq, latestInitSql(cfg.table), {});
+    const precipitation = await estimate(bq, precipSql(cfg.table), paramsFor(yesterday));
+    return { dryRun: true, estimatedGb: { latestRun: latestRun / GB, precipitation: precipitation / GB }, capGb: cfg.capBytes / GB };
   }
+
+  const init = await latestInit(bq, cfg);
+  const key = JSON.stringify([init, hours, list]);
+  if (cache.forecasts.has(key)) return cache.forecasts.get(key);
+  const rows = await guardedQuery(bq, cfg, 'precipitation', precipSql(cfg.table), paramsFor(init));
 
   const initMs = Date.parse(init);
   const byId = new Map(list.map((p) => [p.id, { id: p.id, lat: p.lat, lng: p.lng, cell: null, forecast: [] }]));
-  for (const r of res.rows) {
+  for (const r of rows) {
     const s = byId.get(r.id);
     if (!s) continue;
     s.cell ??= { lat: r.cell_lat, lng: r.cell_lng };

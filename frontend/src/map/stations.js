@@ -43,20 +43,25 @@ export const PREDICTION_FILTERS = [
 ];
 
 /** Lower-cased text a search matches against: name, state and ID. */
-const haystack = (s) => `${s.name} ${s.state ?? ''} ${s.id}`.toLowerCase();
+export const stationHaystack = (s) => `${s.name} ${s.state ?? ''} ${s.id}`.toLowerCase();
+
+/** A test for haystacks: every word typed must appear somewhere ("sandy nj" finds Sandy Hook). */
+export function searchTest(query) {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return (haystack) => terms.every((t) => haystack.includes(t));
+}
 
 /**
- * Stations passing the search and both filters. Every word typed must appear
- * somewhere ("sandy nj" finds Sandy Hook), as in the readings page's picker.
+ * Stations passing the search and both filters.
  *
  * @param {Station[]} stations
  * @param {{ query?: string, datum?: string, predictions?: string }} filters
  */
 export function filterStations(stations, { query = '', datum = 'any', predictions = 'any' } = {}) {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = searchTest(query);
   const byDatum = (DATUM_FILTERS.find((f) => f.id === datum) ?? DATUM_FILTERS[0]).test;
   const byPred = (PREDICTION_FILTERS.find((f) => f.id === predictions) ?? PREDICTION_FILTERS[0]).test;
-  return stations.filter((s) => byDatum(s) && byPred(s) && terms.every((t) => haystack(s).includes(t)));
+  return stations.filter((s) => byDatum(s) && byPred(s) && found(stationHaystack(s)));
 }
 
 /**
@@ -86,22 +91,18 @@ export const REGIONS = [
   { id: 'caribbean', label: 'Puerto Rico & USVI', bounds: [[17.6, -68.1], [18.8, -64.4]] },
 ];
 
-/** Readings-page range a map link opens: the last 7 days, like that page's preset. */
-export function readingsRange(today = todayUtc()) {
-  return { start: addDays(today, -6), end: today };
-}
-
 /**
- * Deep link into the readings page for a station or a location, in the format
+ * Deep link into the readings page for a station or a location's last 7 days, in the format
  * ReadingsPage reads (#/historical?target=station:ID&start=...&end=...&resolution=auto).
  * Tide predictions are turned off for a station NOAA publishes none for, so the
  * page doesn't ask for something that can't exist.
  *
  * @param {{ type: 'station'|'location', id: string }} target
- * @param {{ predictions?: boolean, today?: string }} [opts]
+ * @param {{ predictions?: boolean }} [opts]
  */
-export function readingsHref(target, { predictions = true, today } = {}) {
-  const { start, end } = readingsRange(today);
+export function readingsHref(target, { predictions = true } = {}) {
+  const end = todayUtc();
+  const start = addDays(end, -6);
   const p = new URLSearchParams({ target: `${target.type}:${target.id}`, start, end, resolution: 'auto' });
   if (!predictions) p.set('predictions', '0');
   return `#/historical?${p}`;

@@ -10,7 +10,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchDirectory } from '../api.js';
 import { ActionButton, Tag } from '../theme/Primitives.jsx';
-import Section from '../components/Section.jsx';
+import ChipGroup from '../components/ChipGroup.jsx';
+import Section, { SubLabel } from '../components/Section.jsx';
 import { formatDate } from '../historical/time.js';
 import StationMap from './StationMap.jsx';
 import { Glyph, markerFor } from './markers.jsx';
@@ -30,26 +31,6 @@ import {
 } from './stations.js';
 import '../historical/readings.css'; // shared form controls and chips (hx-input, hx-chip)
 import './map.css';
-
-/** A row of single-choice chips (radio group), styled like the readings page presets. */
-function ChipGroup({ label, options, value, onChange }) {
-  return (
-    <div className="mp-chips" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button
-          key={o.id}
-          type="button"
-          role="radio"
-          aria-checked={value === o.id}
-          className="hx-chip"
-          onClick={() => onChange(o.id)}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 /** What the map's symbols mean. */
 function Legend() {
@@ -152,10 +133,10 @@ export default function MapPage() {
     const linked = byId.get(readSelectedFromHash());
     if (linked) {
       setRegion(null); // the view is the linked station, not a region
-      setFocus({ id: linked.id, n: Date.now(), animate: false });
+      setFocus({ id: linked.id, animate: false });
     }
     // The first view jumps straight there rather than swooping in from the default
-    else setFit({ bounds: boundsOf(stations), n: Date.now(), animate: false });
+    else setFit({ bounds: boundsOf(stations), animate: false });
   }, [directory.status, byId, stations]);
 
   useEffect(() => {
@@ -167,13 +148,13 @@ export default function MapPage() {
     const r = REGIONS.find((x) => x.id === id);
     const bounds = r.bounds
       ?? (id === 'nyc' ? boundsOf(stations.filter((s) => locationOf.get(s.id)?.id === 'nyc')) : boundsOf(shown.length ? shown : stations));
-    if (bounds) setFit({ bounds, n: Date.now() });
+    if (bounds) setFit({ bounds });
   };
 
   const pickFromList = (id) => {
     setSelectedId(id);
     setRegion(null);
-    setFocus({ id, n: Date.now() });
+    setFocus({ id });
   };
 
   const clearFilters = () => {
@@ -205,7 +186,7 @@ export default function MapPage() {
         <div className="mp-grid">
           {/* Search, filters and the list: the keyboard path through the stations */}
           <div className="mp-side">
-            <label className="sec-label" htmlFor="mp-search">Search</label>
+            <SubLabel as="label" htmlFor="mp-search">Search</SubLabel>
             <input
               id="mp-search"
               className="hx-input"
@@ -215,9 +196,9 @@ export default function MapPage() {
               onChange={(e) => setQuery(e.target.value)}
               disabled={directory.status !== 'ok'}
             />
-            <p className="sec-label">Datum</p>
+            <SubLabel>Datum</SubLabel>
             <ChipGroup label="Datum" options={DATUM_FILTERS} value={datum} onChange={setDatum} />
-            <p className="sec-label">Tide predictions</p>
+            <SubLabel>Tide predictions</SubLabel>
             <ChipGroup label="Tide predictions" options={PREDICTION_FILTERS} value={predictions} onChange={setPredictions} />
 
             <div className="mp-count">
@@ -253,7 +234,6 @@ export default function MapPage() {
               onSelect={setSelectedId}
               fit={fit}
               focus={focus}
-              label="Map of NOAA water-level stations"
             />
             <p className="app-muted mp-summary">
               {directory.status === 'ok' ? summarize(shown, stations.length) : ' '}

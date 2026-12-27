@@ -9,7 +9,6 @@
 .mp-side, .mp-mapcol { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .mp-side .sec-label { margin: 8px 0 2px; }
 .mp-side .sec-label:first-child { margin-top: 0; }
-.mp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* ---- Station list (the map's keyboard and text alternative) ---- */
 .mp-count { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: 0.85rem; }
