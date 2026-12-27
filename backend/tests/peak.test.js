@@ -75,6 +75,32 @@ describe('GET /stations/:id/peak', () => {
     expect((await get('/stations/8518750/peak?start=2012-01-01&end=2012-01-02')).status).toBe(502);
   });
 
+  test('a gap that runs across two NOAA requests is reported once', async () => {
+    stubNoaa((begin) => (begin === '20120101' ? [row('2012-01-31 23:42', '1')] : [row('2012-02-01 00:12', '2')]));
+    const res = await get('/stations/8518750/peak?start=2012-01-01&end=2012-02-01');
+    expect(res.body.coverage.gaps).toContainEqual({ start: '2012-01-31T23:48:00.000Z', end: '2012-02-01T00:06:00.000Z', missing: 4 });
+  });
+
+  test('limits the work across all callers, turns extra ones away, and recovers', async () => {
+    let now = 0;
+    let most = 0;
+    stubNoaa(async () => {
+      most = Math.max(most, ++now);
+      await new Promise((r) => setTimeout(r, 5));
+      now--;
+      return [row('2012-01-01 00:00', '4')];
+    });
+    const app = buildApp({ env: {} });
+    const call = () => request(app).get('/stations/8518750/peak?start=2012-01-01&end=2012-12-31');
+    const results = await Promise.all(Array.from({ length: 14 }, call));
+    const busy = results.filter((r) => r.status === 503);
+    expect(busy).toHaveLength(10);
+    expect(busy[0].headers['retry-after']).toBe('10');
+    expect(results.filter((r) => r.status === 200)).toHaveLength(4);
+    expect(most).toBe(12);
+    expect((await call()).status).toBe(200);
+  });
+
   test('rejects bad requests without calling NOAA', async () => {
     const calls = stubNoaa(() => []);
     const range = 'start=2012-01-01&end=2012-01-02';

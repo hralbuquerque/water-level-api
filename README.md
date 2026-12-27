@@ -57,7 +57,7 @@ curl "http://localhost:3000/stations/8518750/historical?start=2012-10-29T20:00&e
 curl "http://localhost:3000/stations/8518750/historical?start=earliest&end=2026-01-01&resolution=auto"
 ```
 
-`/peak` takes `start` and `end` (up to 1,830 days, about 5 years) and `datum`. It returns `peak`, a reading like the ones below, and `coverage`. `peak` is `null` when NOAA has no data for the whole period, which means unknown, not "level not reached". If any part of the period can't be fetched the call returns `502`, so a peak never comes from partly loaded data.
+`/peak` takes `start` and `end` (up to 1,830 days, about 5 years) and `datum`. It returns `peak`, a reading like the ones below, and `coverage`. `peak` is `null` when NOAA has no data for the whole period, which means unknown, not "level not reached". If any part of the period can't be fetched the call returns `502`, so a peak never comes from partly loaded data. `503` means too many peak requests are running; try again shortly.
 
 ```bash
 curl "http://localhost:3000/stations/8518750/peak?start=2012-10-28T00:00:00Z&end=2012-10-31T23:59:59Z"

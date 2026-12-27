@@ -35,6 +35,7 @@ router.get('/stations/:id/peak', async (req, res) => {
     const { peak, coverage } = await fetchPeak(station.id, start, end, datum.requested);
     res.json({ station: station.id, name: station.name, start, end, ...meta('6min', datum.shared), peak, coverage });
   } catch (err) {
+    if (err.code === 'BUSY') return res.status(503).set('Retry-After', '10').json({ error: err.message });
     res.status(502).json({ error: err.message });
   }
 });
