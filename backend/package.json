@@ -5,7 +5,8 @@
   "main": "src/server.js",
   "scripts": {
     "test": "vitest run",
-    "dev": "node --watch src/server.js"
+    "dev": "node --watch src/server.js",
+    "poll": "node scripts/poll.js"
   },
   "keywords": [],
   "author": "",

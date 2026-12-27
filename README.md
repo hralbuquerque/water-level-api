@@ -2,7 +2,7 @@
 
 An API and web page for NOAA tide-gauge water levels. The goal (see `docs/plan.md`) is a data layer parametric (catastrophe) bonds can be written and settled against. A parametric bond pays out when a gauge reading crosses a threshold. The reference case is the MTA's storm-surge bond, which pays on New York City tide gauges.
 
-Today it reads and compares the data; whether a real bond triggers is decided under its terms by its calculation agent. There is no stored settlement record yet, and no trigger evaluator.
+Today it reads and compares the data; whether a real bond triggers is decided under its terms by its calculation agent. A poller can record live readings to a local file; there is no trigger evaluator yet.
 
 Data comes live from the [NOAA CO-OPS Data API](https://api.tidesandcurrents.noaa.gov/api/prod/). No API key is needed.
 
@@ -80,6 +80,17 @@ Each gauge also has `coverage`: `{ expected, missing, gaps: [{ start, end, missi
 | `daily` | Unlimited | Verified only, 1–2 months behind. Back to the early 1900s at many gauges. |
 
 `auto` uses 6-minute data up to 92 days, hourly up to about 3 years, and daily beyond that.
+
+## Recording live readings
+
+```bash
+cd backend && npm run poll                               # NYC gauges, every 60 s, until Ctrl+C
+npm run poll -- --station 8518750 --once                 # one gauge, one poll
+```
+
+The poller saves new 1-minute and 6-minute readings to `backend/data/readings.jsonl` (not committed), each with `observedAt`, the time we saw it. When NOAA revises or verifies a reading, the new version is added as another row and the old one is kept. After downtime it backfills from the last stored reading, up to 30 days of 1-minute and 60 days of 6-minute data. `STALE` in the log means a gauge has no reading from the last 20 minutes.
+
+It runs separately from the API server, and only while its machine is on. Run one poller per file.
 
 ## Things worth knowing
 

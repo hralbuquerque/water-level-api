@@ -12,6 +12,7 @@ const NOAA_API_URL = 'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter'
 
 export const UNITS = 'english';
 const DAY_MS = 24 * 60 * 60 * 1000;
+const NOAA_TIMEOUT_MS = 60_000; // per request
 // Observed products say "No data was found"; predictions say "No Predictions data was found"
 const NO_DATA = /no (predictions )?data was found/i;
 
@@ -139,7 +140,9 @@ async function callNoaa(stationId, datum, params) {
     application: 'rhodex-water-level-api',
   });
 
-  const response = await fetch(`${NOAA_API_URL}?${query.toString()}`);
+  const response = await fetch(`${NOAA_API_URL}?${query.toString()}`, {
+    signal: AbortSignal.timeout(NOAA_TIMEOUT_MS), // a hung request would otherwise stall the poller for minutes
+  });
 
   // NOAA can return an error as a non-2xx status or as a 200 with an `error` field.
   // The body may not be JSON at all (e.g. an HTML gateway page), so never let parsing throw.
