@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`water-level-api` is a data layer over NOAA CO-OPS tide gauges. Its goal (`docs/plan.md`) is to track and settle parametric (catastrophe) bond triggers; today it serves and compares readings, with no stored settlement record or trigger evaluator yet. The reference deal is the MTA's MetroCat Re storm-surge bond, which pays out on NYC gauge readings. A location resolves to its gauges (`nyc` → The Battery, Sandy Hook, Kings Point), and station IDs stay available underneath.
+`water-level-api` is a data layer over NOAA CO-OPS tide gauges. Its goal (`docs/plan.md`) is to track and settle parametric (catastrophe) bond triggers; today it serves and compares readings, with a poller that records live readings but no trigger evaluator yet. The reference deal is the MTA's MetroCat Re storm-surge bond, which pays out on NYC gauge readings. A location resolves to its gauges (`nyc` → The Battery, Sandy Hook, Kings Point), and station IDs stay available underneath.
 
 Settlement needs an auditable record of the reading behind a trigger: which gauge, what time, what value, and whether NOAA had it as **preliminary (`q: "p"`) or verified (`q: "v"`)**. Preserve those fields in any change.
 
@@ -163,6 +163,13 @@ Daily readings (`parseDailyMaxMin`) have a different shape:
 - **Size:** a full year of 6-minute data is about 87,600 readings per station, roughly 30 MB of JSON for the three NYC gauges, and takes about 20 s. The resolution caps keep every response around that size or smaller. A full NYC daily history (back to 1910) comes to about 83k readings and takes about 10 s.
 - **Real outages:** NOAA itself sometimes returns rows with an empty value and all flags set (`f: "1,1,1,1"`), as during Sandy Hook's recovery in December 2012. These pass through with `v: null`.
 
+## Poller (`backend/src/poller.js`, run with `npm run poll`)
+
+- Records 1-minute and 6-minute readings through a store with three methods (`lastTime`, `currentSince`, `append`; contract in `src/readingStore.js`). The store is a local JSON Lines file for now; Supabase is planned as a second implementation of the same methods.
+- **Append-only:** a changed reading (`v`, `s`, `f` or `q`) is a new row with its own `observedAt`. Never update or delete rows.
+- Polls fetch a window (last 3 hours, or back to the last stored reading), not `fetchLatest`, which would miss readings within a batch. Stored 6-minute readings are re-read daily, up to 60 days back, to pick up verification.
+- `stale: true` or `error` means unknown, never "trigger not met".
+
 ## Adding a Location
 
 Add an entry to `LOCATION_STATIONS` in `backend/src/stations.js`. The array order is the order stations appear in responses (tests assert NYC's order). Every ID must exist in `data/stations.json`. `getStationsForLocation` silently drops unknown IDs.
@@ -213,9 +220,9 @@ test('returns readings', async () => {
   - `ReadingsChart.jsx` keeps the lowest and highest reading per pixel column, so peaks survive at any range. Lines break at gaps longer than 2.5 reading intervals.
   - Colors come from the dataviz reference palette; each gauge's color is fixed by its position in the location.
 - **Station map** (`src/map/`, `#/map`): every served station on a MapLibre GL map (react-map-gl), loaded lazily. Stations are DOM `<Marker>`s holding `<button>`s so each stays keyboard-reachable; future data layers (e.g. WeatherNext) go in as `<Source>`/`<Layer>`. The base map is OpenFreeMap's free hosted style (`BASE_STYLE` in `StationMap.jsx`): no key, no billing. Keep the project at $0: don't switch to a paid or billed tile source.
-- **Landing page:** the live-gauge panel in `App.jsx` still calls NOAA directly (last 24h for the three NYC gauges), not the backend.
+- **Landing page:** the live-gauge panel in `App.jsx` reads the last 24h through our API and refreshes about every 6 minutes while the page is visible. It shows each reading's age and how many readings arrived, and marks a reading older than 30 minutes "Not current". Keep those: an old value must never look live.
 - **Planned endpoints:** the landing page's endpoint list includes `/risk` and `/forecast`, labelled "(planned)". `/historical`, `/latest` and `/predictions` exist (`/latest` without forecasts so far).
-- **Landing copy:** describe what exists today and the plan's goal as a goal. The sample record is labelled illustrative on screen, the slider is an "example trigger level", and the "Contact us" buttons stay hidden until `CONTACT_HREF` is a real link.
+- **Landing copy:** describe what exists today and the plan's goal as a goal. The sample record is labelled illustrative on screen, the slider is an "example trigger level", and the hero "Contact us" button stays hidden until `CONTACT_HREF` is a real link.
 
 ## Theme (`frontend/src/theme/`)
 
