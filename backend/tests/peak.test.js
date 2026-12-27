@@ -226,6 +226,25 @@ describe('sharing the peak endpoint', () => {
     for (let i = 0; i < 9; i++) expect((await callMonitor(app, day)).status).toBe(200);
   });
 
+  test('counts one IPv6 network as one caller, and IPv4 addresses separately', async () => {
+    const held = heldNoaa();
+    const app = newApp();
+    const first = callAs(app, '2001:db8:1:1::1');
+    await until(() => open(held).length === 6);
+    expect((await callAs(app, '2001:db8:1:1:ffff::2')).status).toBe(429);
+    await finish(held, first);
+
+    const a = callAs(app, '::ffff:1.1.1.1');
+    const b = callAs(app, '::ffff:2.2.2.2');
+    expect((await finish(held, a, b)).map((r) => r.status)).toEqual([200, 200]);
+
+    stubNoaa(() => [row('2012-01-01 00:00', '4')]);
+    const day = '/stations/8518750/peak?start=2012-01-01&end=2012-01-01';
+    const statuses = [];
+    for (let i = 1; i <= 7; i++) statuses.push((await callAs(app, `2001:db8:2:1::${i}`, day)).status);
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 429]);
+  });
+
   test('refuses a wrong key, on a server with or without one, and a short MONITOR_KEY', async () => {
     const calls = stubNoaa(() => []);
     for (const env of [{ MONITOR_KEY: KEY }, {}]) {

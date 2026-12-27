@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { ipKeyGenerator } from 'express-rate-limit';
 import { PEAK_MAX_DAYS, fetchPeak, getObservedRangeError, getSpanError } from '../noaa.js';
 import { meta, parseBounds, parseStationRequest } from './shared.js';
 
@@ -27,7 +28,8 @@ router.get('/stations/:id/peak', async (req, res) => {
 
   try {
     const { peak, coverage } = await fetchPeak(station.id, start, end, datum.requested, {
-      caller: { monitor: req.isMonitor, id: req.ip },
+      // Groups IPv6 addresses by network, as the rate limits do: one user can have a whole block of them
+      caller: { monitor: req.isMonitor, id: ipKeyGenerator(req.ip) },
       signal: disconnected.signal,
     });
     res.json({ station: station.id, name: station.name, start, end, ...meta('6min', datum.shared), peak, coverage });
