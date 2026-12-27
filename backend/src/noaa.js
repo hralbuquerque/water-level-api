@@ -183,7 +183,8 @@ async function fetchChunk(stationId, datum, startDate, endDate, config, extra = 
  * @param {string} endDate - YYYY-MM-DD (through end of day UTC), or YYYY-MM-DDTHH:mm (inclusive)
  * @param {string} [resolution='6min'] - A key of RESOLUTIONS
  * @param {string} [requestedDatum] - 'MSL' or 'NAVD88'; defaults to the station's datum
- * @returns {Promise<Array>} - Parsed readings, oldest first
+ * @returns {Promise<Array>} - Parsed readings, oldest first. Rejects with `code:
+ *   'NO_DATA'` when NOAA answered for the whole range and had nothing (an outage).
  */
 // Quality flag for rows that don't carry their own `q`. 6-minute rows always do.
 const QUALITY_DEFAULTS = {
@@ -205,7 +206,7 @@ export async function fetchReadings(stationId, startDate, endDate, resolution = 
     defaultQuality: QUALITY_DEFAULTS[resolution],
   };
   const readings = [];
-  for (const [chunkStart, chunkEnd] of chunkRange(startDate, endDate, resolution)) {
+  for (const [chunkStart, chunkEnd] of chunkRange(startDate, endDate, config.chunkDays, { wholeDays: resolution === 'daily' })) {
     if (resolution === 'daily') {
       readings.push(...(await fetchDailyChunk(stationId, chunkStart, chunkEnd, config, meta)));
       continue;
@@ -214,16 +215,19 @@ export async function fetchReadings(stationId, startDate, endDate, resolution = 
     if (data !== null) readings.push(...parseReadings(data, meta));
   }
   if (readings.length === 0) {
-    throw new Error(`NOAA API error: No data was found for station ${stationId} between ${startDate} and ${endDate}`);
+    const err = new Error(`NOAA API error: No data was found for station ${stationId} between ${startDate} and ${endDate}`);
+    throw Object.assign(err, { code: 'NO_DATA' });
   }
   return readings;
 }
 
-/** The NOAA requests a range needs: whole-day chunks, with the requested times put back on the first and last. */
-function chunkRange(startDate, endDate, resolution) {
-  const chunks = splitDateRange(startDate, endDate, RESOLUTIONS[resolution].chunkDays);
-  // Daily data has one value per day, so times don't apply to it
-  if (resolution !== 'daily') {
+/**
+ * The NOAA requests a range needs: whole-day chunks, with the requested times put
+ * back on the first and last. Daily data has one value per day, so it uses `wholeDays`.
+ */
+function chunkRange(startDate, endDate, chunkDays, { wholeDays = false } = {}) {
+  const chunks = splitDateRange(startDate, endDate, chunkDays);
+  if (!wholeDays) {
     if (timePart(startDate)) chunks[0][0] = startDate;
     if (timePart(endDate)) chunks.at(-1)[1] = endDate;
   }
@@ -254,7 +258,7 @@ async function mapWithLimit(items, limit, fn) {
 export const PEAK_MAX_DAYS = 1830;
 // Requests at once for one peak: enough for 3 years to finish within the deals repo monitor's 10 s timeout
 const PEAK_CONCURRENCY = 6;
-// Shared by every caller, so many peaks at once can't exhaust memory or flood NOAA,
+// Shared by all peak calls (not other endpoints), so many peaks at once can't exhaust memory or flood NOAA,
 // which answered 403 to a burst of 600 requests (ten 5-year peaks)
 const PEAK_TOTAL_CONCURRENCY = 12;
 const MAX_ACTIVE_PEAKS = 4; // a bond has up to 3 gauges
@@ -294,7 +298,7 @@ export async function fetchPeak(stationId, startDate, endDate, requestedDatum) {
   }
   activePeaks++;
   try {
-    const parts = await mapWithLimit(chunkRange(startDate, endDate, '6min'), PEAK_CONCURRENCY, ([from, to]) =>
+    const parts = await mapWithLimit(chunkRange(startDate, endDate, RESOLUTIONS['6min'].chunkDays), PEAK_CONCURRENCY, ([from, to]) =>
       inPeakSlot(async () => {
         const data = await fetchChunk(stationId, datum, from, to, RESOLUTIONS['6min']);
         const readings = data === null ? [] : parseReadings(data, { station: String(stationId), datum, units: UNITS });
@@ -476,13 +480,8 @@ export async function fetchPredictions(stationId, startDate, endDate, interval =
   if (problem) throw new Error(problem);
 
   const meta = { station: String(stationId), datum, units: UNITS };
-  const chunks = splitDateRange(startDate, endDate, config.chunkDays);
-  // Chunks are whole days; put the requested times back on the first and last
-  if (timePart(startDate)) chunks[0][0] = startDate;
-  if (timePart(endDate)) chunks.at(-1)[1] = endDate;
-
   const predictions = [];
-  for (const [chunkStart, chunkEnd] of chunks) {
+  for (const [chunkStart, chunkEnd] of chunkRange(startDate, endDate, config.chunkDays)) {
     const rows = await callNoaa(stationId, datum, {
       product: 'predictions',
       interval: config.interval,
@@ -611,21 +610,25 @@ function parseValue(val) {
  * @returns {string|null}
  */
 export function getDateRangeError(from, to, resolution = '6min') {
-  const basicError = getDateFormatError(from, to);
-  if (basicError) return basicError;
+  return getObservedRangeError(from, to) ?? getSpanError(from, to, RESOLUTIONS[resolution].maxDays, `at ${resolution} resolution`);
+}
+
+/** The checks for observed data at any length: a well-formed range, not in the future. */
+export function getObservedRangeError(from, to) {
+  const formatError = getDateFormatError(from, to);
+  if (formatError) return formatError;
 
   const now = Date.now();
   // The end may be later today (NOAA returns what exists so far), but not a future day
   const startAt = Date.parse(`${datePart(from)}T${timePart(from) ?? '00:00'}:00Z`);
   if (startAt > now || parseIsoDate(to).getTime() > now) return 'dates cannot be in the future';
-
-  const { maxDays } = RESOLUTIONS[resolution];
-  const days = countDays(from, to);
-  if (days > maxDays) {
-    return `range is ${days} days; the maximum at ${resolution} resolution is ${maxDays}`;
-  }
-
   return null;
+}
+
+/** Why a well-formed range is too long, or null. `context` completes "the maximum ... is". */
+export function getSpanError(from, to, maxDays, context) {
+  const days = countDays(from, to);
+  return days > maxDays ? `range is ${days} days; the maximum ${context} is ${maxDays}` : null;
 }
 
 /**

@@ -289,13 +289,9 @@ export default function ReadingsChart({
     const xt = timeTicks(t0, t1, Math.max(3, Math.floor(plotW / 80)));
     // Break a line where readings are more than 2.5 intervals apart (a real gap, not jitter).
     // Only the readings in view (plus one either side) are walked.
-    const paths = [];
-    const fullPaths = []; // every reading, for the at-or-above-trigger halo
-    series.forEach((s) => {
+    const paths = series.map((s) => {
       const [i0, i1] = visibleRange(s.times, t0, t1);
-      const all = buildPath(s.times, s.values, x, y, stepMs * 2.5, i0, i1);
-      paths.push(all);
-      fullPaths.push(all);
+      return buildPath(s.times, s.values, x, y, stepMs * 2.5, i0, i1);
     });
     const predPaths = preds.map((p) => {
       if (!p) return null;
@@ -319,8 +315,8 @@ export default function ReadingsChart({
       });
       res = { yr, rTicks, rPaths, peak: rIn?.peak ?? null };
     }
-    return { t0, t1, x, y, yTicks, yLo, yHi, xt, paths, fullPaths, predPaths, res, peak: inView?.peak ?? null };
-  }, [series, preds, resid, hasResid, quality, overview, yFit, view, width, plotW, plotH, resTop, stepMs]);
+    return { t0, t1, x, y, yTicks, yLo, yHi, xt, paths, predPaths, res, peak: inView?.peak ?? null };
+  }, [series, preds, resid, hasResid, overview, yFit, view, width, plotW, plotH, resTop, stepMs]);
 
   if (!overview) {
     return <p className="hx-empty">No readings with a value in this range.</p>;
@@ -328,7 +324,7 @@ export default function ReadingsChart({
   // First render: draw an empty frame of the right height so it can be measured without a layout jump
   if (!width || !layout) return <div className="hx-chart" ref={wrapRef} style={{ height: svgH + 12 }} />;
 
-  const { t0, t1, x, y, yTicks, yLo, yHi, xt, paths, fullPaths, predPaths, res, peak } = layout;
+  const { t0, t1, x, y, yTicks, yLo, yHi, xt, paths, predPaths, res, peak } = layout;
   const { ox } = overview;
   const toT = (px) => t0 + ((px - M.left) / plotW) * (t1 - t0);
   const fromOverview = (px) => full[0] + ((px - M.left) / plotW) * (full[1] - full[0]);
@@ -689,7 +685,7 @@ export default function ReadingsChart({
             {/* At or above the trigger: a wide halo under the line, so exceedance reads without color */}
             {trigger !== null && (
               <g clipPath={`url(#${clipId}-hit)`}>
-                {fullPaths.map((d, i) => <path key={`h-${series[i].id}`} d={d} className="hx-line-hit" style={{ stroke: series[i].color }} />)}
+                {paths.map((d, i) => <path key={`h-${series[i].id}`} d={d} className="hx-line-hit" style={{ stroke: series[i].color }} />)}
               </g>
             )}
             {paths.map((d, i) => (

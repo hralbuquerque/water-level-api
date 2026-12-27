@@ -1,7 +1,7 @@
 import { Router } from 'express';
-import { PREDICTION_INTERVALS, countDays, fetchPredictions, getDateFormatError, predictionsError } from '../noaa.js';
-import { STATIONS, getStationsForLocation, unsupportedStationError } from '../stations.js';
-import { meta, parseBounds, parseDatumQuery } from './shared.js';
+import { PREDICTION_INTERVALS, fetchPredictions, getDateFormatError, getSpanError, predictionsError } from '../noaa.js';
+import { getStationsForLocation } from '../stations.js';
+import { meta, parseBounds, parseDatumQuery, parseStationRequest } from './shared.js';
 
 const router = Router();
 
@@ -25,11 +25,8 @@ function parsePredictionQuery(query) {
   if (!Object.hasOwn(PREDICTION_INTERVALS, interval)) {
     return { error: `interval must be one of: ${INTERVAL_NAMES}` };
   }
-  const config = PREDICTION_INTERVALS[interval];
-  const days = countDays(start, end);
-  if (days > config.maxDays) {
-    return { error: `range is ${days} days; the maximum at the ${interval} interval is ${config.maxDays}` };
-  }
+  const spanError = getSpanError(start, end, PREDICTION_INTERVALS[interval].maxDays, `at the ${interval} interval`);
+  if (spanError) return { error: spanError };
   return { start, end, interval };
 }
 
@@ -72,16 +69,9 @@ router.get('/locations/:loc/predictions', async (req, res) => {
 
 // A single gauge by NOAA station ID
 router.get('/stations/:id/predictions', async (req, res) => {
-  const station = STATIONS[req.params.id];
-  if (!station) {
-    return res.status(404).json({ error: unsupportedStationError(req.params.id) });
-  }
-  const datum = parseDatumQuery(req.query, [station]);
-  if (datum.error) {
-    return res.status(400).json({ error: datum.error });
-  }
-  if (!station.datums.includes(datum.datumOf(station))) {
-    return res.status(400).json({ error: `station ${station.id} has no ${datum.requested} datum (available: ${station.datums.join(', ')})` });
+  const { station, datum, status, error } = parseStationRequest(req);
+  if (error) {
+    return res.status(status).json({ error });
   }
   const range = parsePredictionQuery(req.query);
   if (range.error) {

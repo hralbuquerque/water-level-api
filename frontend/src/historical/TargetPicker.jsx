@@ -4,6 +4,7 @@
  * pattern, so it works with a keyboard and screen readers.
  */
 import { useId, useMemo, useRef, useState } from 'react';
+import { searchTest, stationHaystack } from '../map/stations.js';
 
 // Cap on rendered options; rendering all ~300 stations on every keystroke is wasteful
 const MAX_SHOWN = 60;
@@ -37,7 +38,7 @@ export default function TargetPicker({ locations, stations, value, onChange, dis
         group: 'Stations',
         label: s.name,
         detail: [s.state, s.id].filter(Boolean).join(' · '),
-        haystack: `${s.name} ${s.state ?? ''} ${s.id}`.toLowerCase(),
+        haystack: stationHaystack(s),
       })),
     ],
     [locations, stations],
@@ -45,10 +46,9 @@ export default function TargetPicker({ locations, stations, value, onChange, dis
 
   const selected = options.find((o) => o.key === value);
 
-  // Every word typed must appear somewhere in the option ("sandy nj" finds Sandy Hook)
   const matches = useMemo(() => {
-    const terms = (query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-    return terms.length ? options.filter((o) => terms.every((t) => o.haystack.includes(t))) : options;
+    const found = searchTest(query ?? '');
+    return options.filter((o) => found(o.haystack));
   }, [options, query]);
   const shown = matches.slice(0, MAX_SHOWN);
 

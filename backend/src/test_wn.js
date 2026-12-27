@@ -8,10 +8,9 @@ import { fetchPrecipitation } from './weatherNext.js';
 import { getStationsForLocation } from './stations.js';
 
 const live = process.argv.includes('--live');
-const gauges = getStationsForLocation('nyc').map((s) => ({ id: s.id, lat: s.lat, lng: s.lng }));
 
 try {
-  const result = await fetchPrecipitation(gauges, { hours: 24, dryRun: !live });
+  const result = await fetchPrecipitation(getStationsForLocation('nyc'), { hours: 24, dryRun: !live });
   console.log(JSON.stringify(result, null, 2));
 } catch (err) {
   console.error(err.message);

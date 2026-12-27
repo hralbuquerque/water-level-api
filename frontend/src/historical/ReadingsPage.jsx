@@ -20,6 +20,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchDirectory, fetchHistorical, fetchPredictions } from '../api.js';
 import { ActionButton } from '../theme/Primitives.jsx';
 import Section, { SubLabel } from '../components/Section.jsx';
+import ChipGroup from '../components/ChipGroup.jsx';
 import ReadingsChart from './ReadingsChart.jsx';
 import TargetPicker from './TargetPicker.jsx';
 import { formatResidual, maxResidual, predictionRequestFor, toPredictionSeries } from './predictions.js';
@@ -502,20 +503,7 @@ export default function ReadingsPage() {
 
             <fieldset className="hx-fieldset">
               <SubLabel as="legend">Date range (UTC)</SubLabel>
-              <div className="hx-presets" role="radiogroup" aria-label="Preset ranges">
-                {PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={preset === p.id}
-                    className="hx-chip"
-                    onClick={() => choosePreset(p.id)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
+              <ChipGroup className="hx-presets" label="Preset ranges" options={PRESETS} value={preset} onChange={choosePreset} />
               <div className="hx-dates">
                 <label>
                   <span>From</span>

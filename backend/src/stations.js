@@ -67,10 +67,14 @@ export function datumFor(stationId, requested) {
   if (!station) throw new Error(unsupportedStationError(stationId));
   if (requested == null) return station.datum;
   if (!station.datums.includes(requested)) {
-    throw new Error(`station ${station.id} has no ${requested} datum (available: ${station.datums.join(', ')})`);
+    throw new Error(missingDatumError(station, requested));
   }
   return requested;
 }
+
+/** Error message for a station that lacks a datum we otherwise serve. */
+export const missingDatumError = (station, datum) =>
+  `station ${station.id} has no ${datum} datum (available: ${station.datums.join(', ')})`;
 
 /** Error message for a `datum` query value we don't recognize, or null if it's fine. */
 export function getDatumError(datum) {

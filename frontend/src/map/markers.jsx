@@ -11,15 +11,16 @@ import { datumClass, hasPredictions } from './stations.js';
 
 // Okabe-Ito blue and vermillion: distinct under every common color-vision deficiency
 // and in grayscale (they differ in lightness), and readable on OSM's light tiles.
-export const MARKER_COLORS = { msl: '#0072B2', navd: '#D55E00' };
+const MARKER_COLORS = { msl: '#0072B2', navd: '#D55E00' };
 const RING = '#1E2A47'; // the theme's ink, for the location ring
 const HALO = '#FFFFFF'; // keeps markers legible over busy tiles
 
 /**
  * Inline SVG for one marker.
- * @param {{ kind: 'msl'|'navd', filled: boolean, ringed?: boolean, size?: number }} m
+ * @param {{ kind: 'msl'|'navd', filled: boolean, ringed?: boolean }} m
  */
-export function markerSvg({ kind, filled, ringed = false, size = ringed ? 22 : 16 }) {
+export function markerSvg({ kind, filled, ringed = false }) {
+  const size = ringed ? 22 : 16;
   const c = size / 2;
   const color = MARKER_COLORS[kind];
   const r = ringed ? 5.5 : c - 2; // symbol radius; ringed markers keep room for the ring

@@ -14,7 +14,7 @@ const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 
 // 6min can later be verified; 1min is fresher but always preliminary
-export const POLL_RESOLUTIONS = ['1min', '6min'];
+const POLL_RESOLUTIONS = ['1min', '6min'];
 // Always re-read this much, to catch late rows and quick corrections
 const LOOKBACK_MS = 3 * 60 * MINUTE_MS;
 // How far back one poll can reach (1min is capped by RESOLUTIONS in noaa.js)
@@ -23,9 +23,8 @@ const MAX_BACKFILL_MS = { '1min': 30 * DAY_MS, '6min': 60 * DAY_MS };
 // NOAA verifies them weeks after we first see them.
 const RECHECK_MS = DAY_MS;
 // Normal lag is 5-10 minutes, so past this a gauge is probably offline
-export const STALE_MS = 20 * MINUTE_MS;
+const STALE_MS = 20 * MINUTE_MS;
 
-const isNoData = (err) => /no data was found/i.test(err.message);
 const changed = (a, b) => ['v', 's', 'f', 'q'].some((k) => a[k] !== b[k]);
 const toMinute = (ms) => new Date(ms).toISOString().slice(0, 16);
 
@@ -61,7 +60,7 @@ export function createPoller({ stations, store, datum, intervalMs = MINUTE_MS, o
     }
 
     const readings = await fetchReadings(station, toMinute(from), toMinute(now), resolution, series.datum).catch((err) => {
-      if (isNoData(err)) return []; // gauge outage: reported as stale below
+      if (err.code === 'NO_DATA') return []; // gauge outage: reported as stale below
       throw err;
     });
     const observedAt = new Date().toISOString();

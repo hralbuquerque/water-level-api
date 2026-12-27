@@ -10,7 +10,7 @@
  * Base map: OpenFreeMap's hosted "positron" style: free, no key, no billing, no
  * request limits. Its attribution is required and shows automatically.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import Map, { Marker, NavigationControl, Popup } from 'react-map-gl/maplibre';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { wrapLng } from './stations.js';
@@ -25,6 +25,43 @@ const duration = (animate) => (animate === false || reducedMotion() ? 0 : 800);
 // boundsOf/REGIONS in stations.js use [[south, west], [north, east]]; MapLibre wants [[west, south], [east, north]]
 const toLngLatBounds = ([[s, w], [n, e]]) => [[w, s], [e, n]];
 
+/** Stacking order: the selected station on top, then ringed ones. */
+const rankOf = (id, selectedId, ringedIds) => (id === selectedId ? 2 : ringedIds.has(id) ? 1 : 0);
+
+/** The station buttons. Memoized so hovering one redraws only the tooltip, not all ~245. */
+const StationMarkers = memo(function StationMarkers({ shown, ringedIds, selectedId, onSelect, onHover }) {
+  return shown.map((s) => {
+    const selected = s.id === selectedId;
+    const show = () => onHover(s.id);
+    const hide = () => onHover((id) => (id === s.id ? null : id));
+    return (
+      <Marker
+        key={s.id}
+        longitude={wrapLng(s.lng)}
+        latitude={s.lat}
+        anchor="center"
+        style={{ zIndex: rankOf(s.id, selectedId, ringedIds) }}
+      >
+        <button
+          type="button"
+          className={`mp-marker${selected ? ' is-selected' : ''}`}
+          aria-label={`${s.name}, ${s.state}, station ${s.id}`}
+          aria-pressed={selected}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelect(s.id);
+          }}
+          onMouseEnter={show}
+          onMouseLeave={hide}
+          onFocus={show}
+          onBlur={hide}
+          dangerouslySetInnerHTML={{ __html: markerSvg(markerFor(s, ringedIds.has(s.id))) }}
+        />
+      </Marker>
+    );
+  });
+});
+
 /**
  * @param {Object} props
  * @param {import('./stations.js').Station[]} props.stations - every station
@@ -32,11 +69,10 @@ const toLngLatBounds = ([[s, w], [n, e]]) => [[w, s], [e, n]];
  * @param {Set<string>} props.ringedIds - gauges of a named location, drawn ringed and on top
  * @param {string|null} props.selectedId
  * @param {(id: string) => void} props.onSelect - marker clicked or activated from the keyboard
- * @param {{ bounds: [[number, number], [number, number]], n: number, animate?: boolean }|null} props.fit - fit the view to these bounds; `n` makes repeated requests distinct
- * @param {{ id: string, n: number, animate?: boolean }|null} props.focus - bring this station into view
- * @param {string} props.label - accessible name for the map region
+ * @param {{ bounds: [[number, number], [number, number]], animate?: boolean }|null} props.fit - fit the view to these bounds; pass a new object to repeat a request
+ * @param {{ id: string, animate?: boolean }|null} props.focus - bring this station into view
  */
-export default function StationMap({ stations, visibleIds, ringedIds, selectedId, onSelect, fit, focus, label }) {
+export default function StationMap({ stations, visibleIds, ringedIds, selectedId, onSelect, fit, focus }) {
   // The map instance, set once react-map-gl has created it. Camera moves don't need
   // the style or tiles, so they run from here rather than waiting for 'load'
   // (which waits for every tile and would make the first view jump late).
@@ -46,12 +82,12 @@ export default function StationMap({ stations, visibleIds, ringedIds, selectedId
   const byId = useMemo(() => new globalThis.Map(stations.map((s) => [s.id, s])), [stations]);
 
   // Filtered stations (the selected one always stays), ringed and selected drawn last so they sit on top
-  const shown = useMemo(() => {
-    const rank = (s) => (s.id === selectedId ? 2 : ringedIds.has(s.id) ? 1 : 0);
-    return stations
+  const shown = useMemo(
+    () => stations
       .filter((s) => visibleIds.has(s.id) || s.id === selectedId)
-      .sort((a, b) => rank(a) - rank(b));
-  }, [stations, visibleIds, ringedIds, selectedId]);
+      .sort((a, b) => rankOf(a.id, selectedId, ringedIds) - rankOf(b.id, selectedId, ringedIds)),
+    [stations, visibleIds, ringedIds, selectedId],
+  );
 
   useEffect(() => {
     if (!map || !fit?.bounds) return;
@@ -68,7 +104,7 @@ export default function StationMap({ stations, visibleIds, ringedIds, selectedId
   const hovered = hoveredId ? byId.get(hoveredId) : null;
 
   return (
-    <div className="mp-map" role="region" aria-label={label}>
+    <div className="mp-map" role="region" aria-label="Map of NOAA water-level stations">
       <Map
         ref={setMap}
         initialViewState={INITIAL_VIEW}
@@ -81,36 +117,7 @@ export default function StationMap({ stations, visibleIds, ringedIds, selectedId
       >
         <NavigationControl position="top-right" showCompass={false} />
 
-        {shown.map((s) => {
-          const ringed = ringedIds.has(s.id);
-          const selected = s.id === selectedId;
-          return (
-            <Marker
-              key={s.id}
-              longitude={wrapLng(s.lng)}
-              latitude={s.lat}
-              anchor="center"
-              style={{ zIndex: selected ? 2 : ringed ? 1 : 0 }}
-            >
-              <button
-                type="button"
-                className={`mp-marker${selected ? ' is-selected' : ''}`}
-                aria-label={`${s.name}, ${s.state}, station ${s.id}`}
-                aria-pressed={selected}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelect(s.id);
-                }}
-              
-                onMouseEnter={() => setHoveredId(s.id)}
-                onMouseLeave={() => setHoveredId((id) => (id === s.id ? null : id))}
-                onFocus={() => setHoveredId(s.id)}
-                onBlur={() => setHoveredId((id) => (id === s.id ? null : id))}
-                dangerouslySetInnerHTML={{ __html: markerSvg(markerFor(s, ringed)) }}
-              />
-            </Marker>
-          );
-        })}
+        <StationMarkers shown={shown} ringedIds={ringedIds} selectedId={selectedId} onSelect={onSelect} onHover={setHoveredId} />
 
         {hovered && (
           <Popup

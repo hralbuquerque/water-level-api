@@ -19,7 +19,7 @@ import { ActionButton, Surface, Tag } from "./theme/Primitives.jsx";
 import ThemeSwitcher from "./theme/ThemeSwitcher.jsx";
 import Section from "./components/Section.jsx";
 import { API_BASE, fetchHistorical } from "./api.js";
-import { formatDateTime, formatDuration } from "./historical/time.js";
+import { DAY_MS, RESOLUTIONS, boundMs, formatDateTime, formatDuration } from "./historical/time.js";
 import { noaaStationUrl } from "./map/stations.js";
 
 // Gauges shown as tabs in the landing page's live panel, in tab order. Each keeps the
@@ -31,7 +31,7 @@ const STATIONS = [
   { id: "8531680", name: "Sandy Hook", color: "var(--series-2)", datum: "MSL" },
 ];
 
-const SIX_MIN_MS = 6 * 60 * 1000;
+const SIX_MIN_MS = RESOLUTIONS["6min"].stepMs;
 
 // TODO: a real contact link. Until there is one, the hero's "Contact us" button is hidden
 // rather than pointing at a placeholder address.
@@ -56,7 +56,6 @@ const HOW = [
   { title: "Settle on the record", body: "Every reading keeps its gauge, UTC time, datum and preliminary or verified status, so a settlement can show exactly what it rested on." },
 ];
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const REFRESH_MS = SIX_MIN_MS; // gauges send a new batch about every 6 minutes
 // Readings normally reach us 5-10 minutes old, so past this the gauge has probably stopped reporting
 const STALE_MS = 30 * 60 * 1000;
@@ -85,10 +84,10 @@ function useGauge(stationId, datum) {
       const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(TIMEOUT_MS)]);
       fetchHistorical({ type: "station", id: stationId }, { start, end, resolution: "6min", datum }, { signal })
         .then((d) => {
-          if (!d.readings.some((r) => r.v !== null)) throw new Error("No data was found");
+          if (!d.readings.some((r) => r.v !== null)) throw Object.assign(new Error("only empty readings"), { noData: true });
           setState({
             stationId, status: "ok", readings: d.readings, coverage: d.coverage,
-            domain: [Date.parse(`${start}:00Z`), Date.parse(`${end}:00Z`)],
+            domain: [boundMs(start), boundMs(end)],
           });
         })
         .catch((e) => {
@@ -96,7 +95,7 @@ function useGauge(stationId, datum) {
           setState((s) =>
             s.stationId === stationId && s.status === "ok"
               ? { ...s, refreshFailed: true }
-              : { stationId, status: "error", noData: /no data was found/i.test(e.message) });
+              : { stationId, status: "error", noData: e.noData || /no data was found/i.test(e.message) });
         });
     };
     // Hidden tabs don't refresh; coming back to one that is out of date does
@@ -323,11 +322,11 @@ function SiteHeader({ route }) {
 
 export default function App() {
   const route = useRoute();
-  // Start each page at the top, like a normal page load, unless the link names a
-  // section ("#how"): Home scrolls to that itself
+  // Start each page at the top, like a normal page load, or at the section the link names ("#how")
   useEffect(() => {
-    if (/^#[^/]/.test(window.location.hash)) return;
-    window.scrollTo(0, 0);
+    const id = window.location.hash.slice(1);
+    if (id && !id.startsWith("/")) document.getElementById(id)?.scrollIntoView();
+    else window.scrollTo(0, 0);
   }, [route]);
 
   // app-root paints the theme background; app-wrap sets the page width
@@ -335,7 +334,13 @@ export default function App() {
     <div className="app-root">
       <div className="app-wrap">
         <SiteHeader route={route} />
-        {route === "historical" ? <ReadingsPage /> : route === "map" ? <Suspense fallback={<p className="app-muted" style={{ padding: 24 }}>Loading map…</p>}><MapPage /></Suspense> : <Home />}
+        {route === "historical" && <ReadingsPage />}
+        {route === "map" && (
+          <Suspense fallback={<p className="app-muted" style={{ padding: 24 }}>Loading map…</p>}>
+            <MapPage />
+          </Suspense>
+        )}
+        {route === "home" && <Home />}
       </div>
     </div>
   );
@@ -343,12 +348,6 @@ export default function App() {
 
 /** The landing page. */
 function Home() {
-  // Arriving from another page with "#how" etc: scroll to that section once rendered
-  useEffect(() => {
-    const id = window.location.hash.slice(1);
-    if (id && !id.startsWith("/")) document.getElementById(id)?.scrollIntoView();
-  }, []);
-
   return (
     <>
       <main>
@@ -414,7 +413,6 @@ function Home() {
             <div><dt>status</dt><dd>preliminary</dd></div>
           </dl>
         </Section>
-
       </main>
 
       <footer className="hp-foot app-muted">
